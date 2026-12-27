@@ -8,7 +8,7 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { getEnvironmentStatus } from './server/db.ts';
 import { runMigrations } from './server/migrateRunner.ts';
-import authProxyRouter from './server/routes/authProxy.ts';
+import authProxyRouter, { emailWebhookRouter } from './server/routes/authProxy.ts';
 import companyRouter from './server/routes/company.ts';
 import usersRouter from './server/routes/users.ts';
 import legalAndAuditRouter from './server/routes/legalAndAudit.ts';
@@ -99,7 +99,14 @@ export async function createApp({ includeFrontend = true }: { includeFrontend?: 
     return next();
   });
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buffer) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buffer;
+      },
+    })
+  );
 
   // Limite de pedidos global e mais restrito em autenticacao
   const apiLimiter = rateLimit({
@@ -137,6 +144,7 @@ export async function createApp({ includeFrontend = true }: { includeFrontend?: 
     res.json(status);
   });
 
+  app.use('/api/auth/email-webhook', emailWebhookRouter);
   app.use('/api/auth', authLimiter, authProxyRouter);
   app.use('/api', companyRouter);
   app.use('/api', usersRouter);

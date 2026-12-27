@@ -1,7 +1,165 @@
+import { createPublicKey, verify, type JsonWebKey } from 'node:crypto';
 import { Router } from 'express';
 import { authSignInSchema, authSignUpSchema } from '../../shared/schemas.ts';
 
 const router = Router();
+
+interface RawBodyRequest {
+  rawBody?: Buffer;
+}
+
+interface NeonWebhookPayload {
+  event_type?: string;
+  event_data?: {
+    otp_code?: string;
+    otp_type?: string;
+    link_type?: string;
+    link_url?: string;
+  };
+  user?: {
+    email?: string;
+  };
+}
+
+async function verifyNeonWebhook(req: RawBodyRequest & {
+  headers: Record<string, string | string[] | undefined>;
+}): Promise<NeonWebhookPayload> {
+  const rawBody = req.rawBody;
+  const signature = typeof req.headers['neon-better-auth-signature'] === 'string'
+    ? req.headers['neon-better-auth-signature']
+    : '';
+  const kid = typeof req.headers['neon-better-auth-signature-kid'] === 'string'
+    ? req.headers['neon-better-auth-signature-kid']
+    : '';
+  const timestamp = typeof req.headers['neon-better-auth-timestamp'] === 'string'
+    ? req.headers['neon-better-auth-timestamp']
+    : '';
+
+  if (!rawBody || !signature || !kid || !timestamp) {
+    throw new Error('Webhook Neon Auth inválido.');
+  }
+
+  const timestampMs = Number(timestamp);
+  if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 5 * 60 * 1000) {
+    throw new Error('Webhook Neon Auth expirado.');
+  }
+
+  const authBaseUrl = getAuthBaseUrl();
+  if (!authBaseUrl) {
+    throw new Error('Neon Auth não configurado.');
+  }
+  const jwksUrl = `${authBaseUrl}/.well-known/jwks.json`;
+  const jwksResponse = await fetch(jwksUrl);
+  if (!jwksResponse.ok) {
+    throw new Error('Não foi possível validar a assinatura do webhook.');
+  }
+  const jwks = await jwksResponse.json() as { keys?: Array<Record<string, unknown>> };
+  const jwk = jwks.keys?.find((key) => key.kid === kid);
+  if (!jwk) {
+    throw new Error('Chave de assinatura do webhook não encontrada.');
+  }
+
+  const signatureParts = signature.split('.');
+  if (signatureParts.length !== 3 || signatureParts[1] !== '') {
+    throw new Error('Formato da assinatura do webhook inválido.');
+  }
+  const payloadB64 = rawBody.toString('base64url');
+  const signaturePayload = `${timestamp}.${payloadB64}`;
+  const signingInput = `${signatureParts[0]}.${Buffer.from(signaturePayload).toString('base64url')}`;
+  const valid = verify(
+    null,
+    Buffer.from(signingInput),
+    createPublicKey({ key: jwk as JsonWebKey, format: 'jwk' }),
+    Buffer.from(signatureParts[2], 'base64url')
+  );
+  if (!valid) {
+    throw new Error('Assinatura do webhook Neon Auth inválida.');
+  }
+
+  return JSON.parse(rawBody.toString('utf8')) as NeonWebhookPayload;
+}
+
+async function sendResendEmail(
+  to: string,
+  subject: string,
+  html: string
+): Promise<void> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const from = process.env.RESEND_FROM_EMAIL?.trim();
+  if (!apiKey || !from) {
+    throw new Error('Resend não configurado.');
+  }
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ from, to, subject, html }),
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`Resend recusou o envio (${response.status}): ${detail}`);
+  }
+}
+
+export const emailWebhookRouter = Router();
+
+emailWebhookRouter.post('/', async (req, res) => {
+  try {
+    const payload = await verifyNeonWebhook(req as RawBodyRequest & {
+      headers: Record<string, string | string[] | undefined>;
+    });
+    const email = payload.user?.email?.trim();
+    if (!email) {
+      return res.status(400).json({ error: 'E-mail ausente no webhook.' });
+    }
+
+    if (payload.event_type === 'send.otp') {
+      const code = payload.event_data?.otp_code?.trim();
+      if (!code) {
+        return res.status(400).json({ error: 'Código OTP ausente.' });
+      }
+      const otpType = payload.event_data?.otp_type ?? 'email-verification';
+      const subject =
+        otpType === 'forget-password'
+          ? 'Recuperação de palavra-passe - OST Business360'
+          : otpType === 'sign-in'
+            ? 'Código de início de sessão - OST Business360'
+            : 'Código de verificação - OST Business360';
+      await sendResendEmail(
+        email,
+        subject,
+        `<div style="font-family:Arial,sans-serif;color:#0f172a"><h1>OST Business360</h1><p>Use o código abaixo:</p><p style="font-size:32px;font-weight:bold;letter-spacing:6px">${code}</p><p>Este código expira em breve.</p></div>`
+      );
+    } else if (payload.event_type === 'send.magic_link') {
+      const link = payload.event_data?.link_url?.trim();
+      if (!link) {
+        return res.status(400).json({ error: 'Link de autenticação ausente.' });
+      }
+      const linkType = payload.event_data?.link_type ?? 'email-verification';
+      const subject =
+        linkType === 'forget-password'
+          ? 'Recuperação de palavra-passe - OST Business360'
+          : linkType === 'sign-in'
+            ? 'Início de sessão - OST Business360'
+            : 'Verifique o seu e-mail - OST Business360';
+      await sendResendEmail(
+        email,
+        subject,
+        `<div style="font-family:Arial,sans-serif;color:#0f172a"><h1>OST Business360</h1><p>Abra o link abaixo para continuar:</p><p><a href="${link}" style="color:#0f5c4d;font-weight:bold">Continuar</a></p><p>Se não pediu esta mensagem, ignore-a.</p></div>`
+      );
+    } else {
+      return res.status(400).json({ error: 'Evento Neon Auth não suportado.' });
+    }
+
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error('Erro no webhook de email Neon Auth:', err);
+    return res.status(401).json({ error: 'Webhook de email inválido.' });
+  }
+});
 
 function getAuthBaseUrl(): string | null {
   const raw = process.env.NEON_AUTH_BASE_URL?.trim();

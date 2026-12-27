@@ -28,6 +28,9 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
   const databaseConfigured = Boolean(process.env.DATABASE_URL?.trim());
   const migrationDatabaseConfigured = Boolean(process.env.MIGRATION_DATABASE_URL?.trim());
   const neonAuthConfigured = Boolean(process.env.NEON_AUTH_BASE_URL?.trim());
+  const emailServiceConfigured =
+    Boolean(process.env.RESEND_API_KEY?.trim()) &&
+    Boolean(process.env.RESEND_FROM_EMAIL?.trim());
   const rawEncryptionKey = process.env.ENCRYPTION_KEY?.trim();
   const parsedEncryptionKey = parseEncryptionKey(rawEncryptionKey);
   const encryptionKeyConfigured = parsedEncryptionKey !== null;
@@ -41,6 +44,7 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
   if (!databaseConfigured) missingVars.push('DATABASE_URL');
   if (!migrationDatabaseConfigured) missingVars.push('MIGRATION_DATABASE_URL');
   if (!neonAuthConfigured) missingVars.push('NEON_AUTH_BASE_URL');
+  if (!emailServiceConfigured) missingVars.push('RESEND_API_KEY', 'RESEND_FROM_EMAIL');
   if (!encryptionKeyConfigured) missingVars.push('ENCRYPTION_KEY');
 
   let databaseReachable = false;
@@ -125,6 +129,7 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
   const ready =
     databaseConfigured &&
     neonAuthConfigured &&
+    emailServiceConfigured &&
     encryptionKeyConfigured &&
     databaseReachable &&
     schemaReady &&
@@ -134,9 +139,9 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
     databaseConfigured,
     migrationDatabaseConfigured,
     neonAuthConfigured,
+    emailServiceConfigured,
     encryptionKeyConfigured,
     encryptionKeyState,
-    emailServiceConfigured: false,
     fileStorageDriver: 'pg',
     missingVars,
     databaseReachable,
