@@ -271,13 +271,10 @@ export default function App() {
   }, [envStatus?.ready, loadSession]);
 
   useEffect(() => {
-    if (
-      session?.hasCompany &&
-      (activeModule === 'inicio' || (!today && !todayLoading))
-    ) {
+    if (session?.hasCompany) {
       void loadToday();
     }
-  }, [activeModule, loadToday, session?.hasCompany, today, todayLoading]);
+  }, [loadToday, session?.hasCompany]);
 
   useEffect(() => {
     window.localStorage.setItem(
@@ -519,13 +516,13 @@ export default function App() {
                       : true,
                   }))
                 }
-                className={`w-full flex items-center gap-2 rounded-lg text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-colors ${
+                className={`group w-full flex items-center gap-2 rounded-lg text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-colors ${
                   compact ? 'justify-center px-2 py-2' : 'px-3 py-2'
                 }`}
                 aria-label={section.label}
                 aria-expanded={expanded}
               >
-                <SectionIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <SectionIcon className="ost-nav-icon w-4 h-4 shrink-0" aria-hidden="true" />
                 {!compact && (
                   <>
                     <span className="flex-1 text-left text-[10px] font-bold tracking-[0.12em]">
@@ -560,7 +557,7 @@ export default function App() {
                           setActiveModule(mod.key);
                           if (mobile) setMobileMenuOpen(false);
                         }}
-                        className={`w-full flex items-center gap-2.5 rounded-lg text-sm font-medium transition-colors min-h-[42px] ${
+                        className={`group w-full flex items-center gap-2.5 rounded-lg text-sm font-medium transition-colors min-h-[42px] ${
                           compact ? 'justify-center px-2' : 'px-3'
                         } ${
                           active
@@ -571,7 +568,7 @@ export default function App() {
                         aria-label={compact ? mod.label : undefined}
                         title={compact ? mod.label : undefined}
                       >
-                        <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <Icon className="ost-nav-icon w-4 h-4 shrink-0" aria-hidden="true" />
                         {!compact && (
                           <span className="truncate">{mod.label}</span>
                         )}
@@ -765,11 +762,11 @@ export default function App() {
                       : 'notifications'
                   )
                 }
-                className="relative w-9 h-9 flex items-center justify-center rounded-lg text-slate-600 border border-slate-200 hover:bg-slate-50"
+                className="group relative w-9 h-9 flex items-center justify-center rounded-lg text-slate-600 border border-slate-200 hover:bg-slate-50"
                 aria-label="Pendências da empresa"
                 aria-expanded={headerPanel === 'notifications'}
               >
-                <Bell className="w-4 h-4" />
+                <Bell className="ost-nav-icon w-4 h-4" />
                 {(today?.tasks.length ?? 0) > 0 && (
                   <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-brand-700 text-white text-[10px] font-semibold flex items-center justify-center">
                     {today?.tasks.length}
@@ -847,11 +844,11 @@ export default function App() {
                       : 'profile'
                   )
                 }
-                className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-50"
+                className="group flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-50"
                 aria-label="Perfil da conta"
                 aria-expanded={headerPanel === 'profile'}
               >
-                <UserCircle className="w-8 h-8 text-slate-400" />
+                <UserCircle className="ost-nav-icon w-8 h-8 text-slate-400" />
                 <span className="hidden xl:block text-left">
                   <span className="block text-xs font-semibold text-slate-900 max-w-32 truncate">
                     {session.authUser.name || session.authUser.email}
