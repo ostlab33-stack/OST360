@@ -6,7 +6,6 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import { createServer as createViteServer } from 'vite';
 import { getEnvironmentStatus } from './server/db.ts';
 import { runMigrations } from './server/migrateRunner.ts';
 import authProxyRouter from './server/routes/authProxy.ts';
@@ -161,6 +160,7 @@ export async function createApp({ includeFrontend = true }: { includeFrontend?: 
   // Frontend Vite em dev ou build estatico em producao
   const distDir = path.resolve(process.cwd(), 'dist');
   if (includeFrontend && !isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
