@@ -30,6 +30,22 @@
   }
 }
 
+@keyframes ost-panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ost-panel-enter {
+  animation: ost-panel-enter 160ms ease-out;
+  transform-origin: top right;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

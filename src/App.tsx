@@ -28,6 +28,7 @@ import {
   type ModuleKey,
 } from '../shared/constants.ts';
 import type { EnvironmentStatus, SessionContext } from '../shared/types.ts';
+import { formatMzn } from '../shared/mozambiqueTaxEngine.ts';
 import { ApiError, apiRequest, getAuthToken, setAuthToken } from './lib/api.ts';
 import { SetupChecklistView } from './components/SetupChecklistView.tsx';
 import { AppLogo } from './components/AppLogo.tsx';
@@ -79,6 +80,15 @@ interface TodayDashboard {
     activeUsers: number;
     pendingInvites: number;
     unconfirmedLegal: number;
+    activeEmployees: number;
+    openSalesCount: number;
+    overdueSalesCount: number;
+    overdueSalesAmount: number;
+    openPurchasesCount: number;
+    treasuryBalance: number;
+    lowStockCount: number;
+    pendingPayrollRuns: number;
+    pendingTaxObligations: number;
   };
   tasks: Array<{
     id: string;
@@ -163,12 +173,12 @@ export default function App() {
     window.localStorage.getItem('ost360-sidebar-collapsed') === 'true'
   );
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
-    geral: true,
-    pessoas: true,
-    operacoes: true,
-    financeiro: true,
-    analise: true,
-    administracao: true,
+    geral: false,
+    pessoas: false,
+    operacoes: false,
+    financeiro: false,
+    analise: false,
+    administracao: false,
   });
   const [headerPanel, setHeaderPanel] = useState<'notifications' | 'profile' | null>(null);
 
@@ -480,13 +490,33 @@ export default function App() {
           const SectionIcon = section.icon;
           const expanded = expandedSections[section.key];
           return (
-            <div key={section.key}>
+            <div
+              key={section.key}
+              onMouseEnter={() => {
+                if (!mobile) {
+                  setExpandedSections((current) => ({
+                    ...current,
+                    [section.key]: true,
+                  }));
+                }
+              }}
+              onMouseLeave={() => {
+                if (!mobile) {
+                  setExpandedSections((current) => ({
+                    ...current,
+                    [section.key]: false,
+                  }));
+                }
+              }}
+            >
               <button
                 type="button"
                 onClick={() =>
                   setExpandedSections((current) => ({
                     ...current,
-                    [section.key]: !current[section.key],
+                    [section.key]: mobile
+                      ? !current[section.key]
+                      : true,
                   }))
                 }
                 className={`w-full flex items-center gap-2 rounded-lg text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-colors ${
@@ -512,7 +542,11 @@ export default function App() {
               </button>
 
               {expanded && (
-                <div className={compact ? 'mt-1 space-y-1' : 'mt-1 ml-2 space-y-1'}>
+                <div
+                  className={`ost-panel-enter ${
+                    compact ? 'mt-1 space-y-1' : 'mt-1 ml-2 space-y-1'
+                  }`}
+                >
                   {section.modules.map((key) => {
                     const mod = visibleNavModules.find((item) => item.key === key);
                     if (!mod) return null;
@@ -715,12 +749,20 @@ export default function App() {
               )}
             </div>
 
-            <div className="relative">
+            <div
+              className="relative"
+              onMouseEnter={() => setHeaderPanel('notifications')}
+              onMouseLeave={() => setHeaderPanel(null)}
+            >
               <button
                 type="button"
                 onClick={() =>
                   setHeaderPanel((current) =>
-                    current === 'notifications' ? null : 'notifications'
+                    window.matchMedia('(hover: none)').matches
+                      ? current === 'notifications'
+                        ? null
+                        : 'notifications'
+                      : 'notifications'
                   )
                 }
                 className="relative w-9 h-9 flex items-center justify-center rounded-lg text-slate-600 border border-slate-200 hover:bg-slate-50"
@@ -735,7 +777,7 @@ export default function App() {
                 )}
               </button>
               {headerPanel === 'notifications' && (
-                <div className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-xl shadow-lg z-40 overflow-hidden">
+                <div className="ost-panel-enter absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-xl shadow-lg z-40 overflow-hidden">
                   <div className="px-4 py-3 border-b border-slate-200">
                     <p className="text-sm font-semibold text-slate-900">
                       Pendências reais
@@ -789,12 +831,20 @@ export default function App() {
               Ajuda
             </button>
 
-            <div className="relative">
+            <div
+              className="relative"
+              onMouseEnter={() => setHeaderPanel('profile')}
+              onMouseLeave={() => setHeaderPanel(null)}
+            >
               <button
                 type="button"
                 onClick={() =>
                   setHeaderPanel((current) =>
-                    current === 'profile' ? null : 'profile'
+                    window.matchMedia('(hover: none)').matches
+                      ? current === 'profile'
+                        ? null
+                        : 'profile'
+                      : 'profile'
                   )
                 }
                 className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-50"
@@ -812,7 +862,7 @@ export default function App() {
                 </span>
               </button>
               {headerPanel === 'profile' && (
-                <div className="absolute right-0 top-full mt-2 w-72 bg-white border border-slate-200 rounded-xl shadow-lg z-40 p-4">
+                <div className="ost-panel-enter absolute right-0 top-full mt-2 w-72 bg-white border border-slate-200 rounded-xl shadow-lg z-40 p-4">
                   <p className="text-sm font-semibold text-slate-900 truncate">
                     {session.authUser.name || session.authUser.email}
                   </p>
@@ -856,6 +906,68 @@ export default function App() {
                 <LoadingRows rows={4} />
               ) : today ? (
                 <>
+                  <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-5 py-4 border-b border-slate-200">
+                      <h2 className="text-sm font-semibold text-slate-900">Indicadores essenciais</h2>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Dados reais para acompanhar liquidez, operação e obrigações da empresa.
+                      </p>
+                    </div>
+                    <div className="p-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                        <p className="text-[11px] text-slate-500">Colaboradores activos</p>
+                        <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
+                          {today.summary.activeEmployees}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                        <p className="text-[11px] text-slate-500">Saldo de tesouraria</p>
+                        <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-slate-900">
+                          {formatMzn(today.summary.treasuryBalance)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                        <p className="text-[11px] text-slate-500">Contas vencidas</p>
+                        <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-amber-700">
+                          {formatMzn(today.summary.overdueSalesAmount)}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          {today.summary.overdueSalesCount} documento(s)
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                        <p className="text-[11px] text-slate-500">Facturas abertas</p>
+                        <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
+                          {today.summary.openSalesCount}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                        <p className="text-[11px] text-slate-500">Compras abertas</p>
+                        <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
+                          {today.summary.openPurchasesCount}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                        <p className="text-[11px] text-slate-500">Stock no mínimo</p>
+                        <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-amber-700">
+                          {today.summary.lowStockCount}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                        <p className="text-[11px] text-slate-500">Folhas por aprovar</p>
+                        <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
+                          {today.summary.pendingPayrollRuns}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                        <p className="text-[11px] text-slate-500">Obrigações fiscais</p>
+                        <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
+                          {today.summary.pendingTaxObligations}
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                     <div className="bg-white border border-slate-200 rounded-xl p-4">
                       <p className="text-xs text-slate-500">Estabelecimentos</p>

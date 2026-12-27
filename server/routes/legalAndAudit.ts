@@ -24,6 +24,15 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
   const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
     const companyRes = await client.query(`SELECT * FROM companies WHERE id = $1`, [t.companyId]);
     const company = companyRes.rows[0];
+    let activeEmployees = 0;
+    let openSalesCount = 0;
+    let overdueSalesCount = 0;
+    let overdueSalesAmount = 0;
+    let openPurchasesCount = 0;
+    let treasuryBalance = 0;
+    let lowStockCount = 0;
+    let pendingPayrollRuns = 0;
+    let pendingTaxObligations = 0;
     const bankCount = Number((await client.query(`SELECT count(*)::int AS c FROM company_bank_accounts`)).rows[0].c);
     const deptCount = Number((await client.query(`SELECT count(*)::int AS c FROM departments`)).rows[0].c);
     const estCount = Number((await client.query(`SELECT count(*)::int AS c FROM establishments`)).rows[0].c);
@@ -128,7 +137,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
     // Alertas reais da Fase 2 (M2-M4), caso a migracao 003 esteja aplicada
     const hrReadyRes = await client.query(`SELECT to_regclass('public.employees') IS NOT NULL AS ok`);
     if (hrReadyRes.rows[0]?.ok) {
-      const [expContracts, expProbation, pendingOt, pendingLeave] = await Promise.all([
+      const [expContracts, expProbation, pendingOt, pendingLeave, employeeCount] = await Promise.all([
         client.query(
           `SELECT count(*)::int AS c FROM employment_contracts WHERE status = 'active' AND end_date IS NOT NULL AND end_date <= (CURRENT_DATE + interval '30 days')`
         ),
@@ -137,11 +146,13 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
         ),
         client.query(`SELECT count(*)::int AS c FROM overtime_requests WHERE status = 'pending'`),
         client.query(`SELECT count(*)::int AS c FROM leave_requests WHERE status = 'pending'`),
+        client.query(`SELECT count(*)::int AS c FROM employees WHERE status = 'active'`),
       ]);
       const cExp = Number(expContracts.rows[0]?.c ?? 0);
       const cProb = Number(expProbation.rows[0]?.c ?? 0);
       const cOt = Number(pendingOt.rows[0]?.c ?? 0);
       const cLeave = Number(pendingLeave.rows[0]?.c ?? 0);
+      activeEmployees = Number(employeeCount.rows[0]?.c ?? 0);
 
       if (cExp > 0) {
         tasks.push({
@@ -190,6 +201,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
       ]);
       const cReview = Number(reviewRes.rows[0]?.c ?? 0);
       const cApproved = Number(approvedRes.rows[0]?.c ?? 0);
+      pendingPayrollRuns = cReview;
       if (cReview > 0) {
         tasks.push({
           id: 'payroll-review-pending',
@@ -231,13 +243,21 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
     // Alertas reais da Fase 4 (M8-M10: Vendas, Compras e Stock), caso a migracao 005 esteja aplicada
     const commReadyRes = await client.query(`SELECT to_regclass('public.sales_documents') IS NOT NULL AS ok`);
     if (commReadyRes.rows[0]?.ok) {
-      const [overdueRes, draftPurchRes, lowStockRes] = await Promise.all([
+      const [overdueRes, openSalesRes, draftPurchRes, openPurchRes, lowStockRes] = await Promise.all([
         client.query(
           `SELECT count(*)::int AS c FROM sales_documents
            WHERE status = 'issued' AND doc_type IN ('factura','nota_debito')
              AND payment_status <> 'paid' AND due_date < CURRENT_DATE`
         ),
+        client.query(
+          `SELECT count(*)::int AS c FROM sales_documents
+           WHERE status = 'issued' AND payment_status <> 'paid'`
+        ),
         client.query(`SELECT count(*)::int AS c FROM purchase_documents WHERE status = 'draft'`),
+        client.query(
+          `SELECT count(*)::int AS c FROM purchase_documents
+           WHERE status IN ('draft', 'approved')`
+        ),
         client.query(
           `SELECT count(*)::int AS c FROM stock_balances b
            JOIN catalog_items i ON i.id = b.item_id
@@ -247,6 +267,18 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
       const cOverdue = Number(overdueRes.rows[0]?.c ?? 0);
       const cDraftP = Number(draftPurchRes.rows[0]?.c ?? 0);
       const cLowStock = Number(lowStockRes.rows[0]?.c ?? 0);
+      openSalesCount = Number(openSalesRes.rows[0]?.c ?? 0);
+      overdueSalesCount = cOverdue;
+      openPurchasesCount = Number(openPurchRes.rows[0]?.c ?? 0);
+      lowStockCount = cLowStock;
+
+      const overdueAmountRes = await client.query(
+        `SELECT COALESCE(SUM(grand_total - amount_paid), 0)::numeric AS amount
+         FROM sales_documents
+         WHERE status = 'issued' AND doc_type IN ('factura','nota_debito')
+           AND payment_status <> 'paid' AND due_date < CURRENT_DATE`
+      );
+      overdueSalesAmount = Number(overdueAmountRes.rows[0]?.amount ?? 0);
 
       if (cOverdue > 0) {
         tasks.push({
@@ -280,12 +312,17 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
     // Alertas reais da Fase 5 (M11-M12: Tesouraria e Contabilidade), caso a migracao 006 esteja aplicada
     const finReadyRes = await client.query(`SELECT to_regclass('public.bank_statement_lines') IS NOT NULL AS ok`);
     if (finReadyRes.rows[0]?.ok) {
-      const [unrecRes, pgcRes] = await Promise.all([
+      const [unrecRes, pgcRes, treasuryRes] = await Promise.all([
         client.query(`SELECT count(*)::int AS c FROM bank_statement_lines WHERE reconciled_at IS NULL`),
         client.query(`SELECT count(*)::int AS c FROM chart_of_accounts`),
+        client.query(
+          `SELECT COALESCE(SUM(current_balance), 0)::numeric AS balance
+           FROM treasury_accounts WHERE is_active = true`
+        ),
       ]);
       const cUnrec = Number(unrecRes.rows[0]?.c ?? 0);
       const cPgc = Number(pgcRes.rows[0]?.c ?? 0);
+      treasuryBalance = Number(treasuryRes.rows[0]?.balance ?? 0);
       if (cUnrec > 0) {
         tasks.push({
           id: 'treasury-unreconciled',
@@ -315,6 +352,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
       ]);
       const cPrepTax = Number(prepTaxRes.rows[0]?.c ?? 0);
       const cSubTax = Number(subTaxRes.rows[0]?.c ?? 0);
+      pendingTaxObligations = cPrepTax + cSubTax;
       if (cPrepTax > 0) {
         tasks.push({
           id: 'tax-pending-submit',
@@ -385,6 +423,15 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
         activeUsers: t.activeUserCount,
         pendingInvites,
         unconfirmedLegal,
+        activeEmployees,
+        openSalesCount,
+        overdueSalesCount,
+        overdueSalesAmount,
+        openPurchasesCount,
+        treasuryBalance,
+        lowStockCount,
+        pendingPayrollRuns,
+        pendingTaxObligations,
       },
       tasks,
       fiscalCalendar: calendarRes.rows,
