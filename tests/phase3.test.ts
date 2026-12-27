@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { calculateEmployeeMonthlyPayroll } from '../shared/mozambiquePayrollEngine.ts';
+
+function baseInput(overrides: Partial<Parameters<typeof calculateEmployeeMonthlyPayroll>[0]> = {}) {
+  return {
+    employeeId: 'emp-1',
+    employeeName: 'Ana Mussa',
+    hireDateIso: '2024-01-10',
+    periodMonth: '2026-04',
+    baseSalary: 45000,
+    dependentsCount: 0,
+    unjustifiedAbsencesDays: 0,
+    overtime50Hours: 0,
+    overtime100Hours: 0,
+    nightHours: 0,
+    extras: [],
+    minWageAmount: 10845,
+    previousNetSalary: null,
+    hasNuit: true,
+    hasInss: true,
+    hasBankAccount: true,
+    ...overrides,
+  };
+}
+
+test('Fase 3 — Casos de aceitação IRPS 2026 (Lei 11/2025) no motor salarial', () => {
+  const r20800 = calculateEmployeeMonthlyPayroll(baseInput({ baseSalary: 20800, dependentsCount: 0 }));
+  assert.equal(r20800.irpsAmount, 55);
+
+  const r45000 = calculateEmployeeMonthlyPayroll(baseInput({ baseSalary: 45000, dependentsCount: 0 }));
+  assert.equal(r45000.irpsAmount, 4225);
+  assert.equal(r45000.inssEmployee, 1350);
+  assert.equal(r45000.inssEmployer, 1800);
+  assert.equal(r45000.netTotal, 39425);
+
+  const r200000 = calculateEmployeeMonthlyPayroll(baseInput({ baseSalary: 200000, dependentsCount: 0 }));
+  assert.equal(r200000.irpsAmount, 46055);
+});
+
+test('Fase 3 — Proporcional de admissão a meio do mês e faltas injustificadas', () => {
+  // Abril tem 30 dias; admitido dia 16 -> 15 dias trabalhados -> metade do salário base
+  const prorated = calculateEmployeeMonthlyPayroll(
+    baseInput({ baseSalary: 30000, hireDateIso: '2026-04-16', periodMonth: '2026-04' })
+  );
+  assert.equal(prorated.workedDays, 15);
+  assert.equal(prorated.proratedBase, 15000);
+  assert.equal(prorated.grossTotal, 15000);
+  assert.equal(prorated.irpsAmount, 0); // abaixo de 20.250 MT -> isento
+
+  // 3 faltas injustificadas em 30.000 MT -> desconto de 3.000 MT
+  const abs = calculateEmployeeMonthlyPayroll(
+    baseInput({ baseSalary: 30000, unjustifiedAbsencesDays: 3 })
+  );
+  assert.equal(abs.absenceDeduction, 3000);
+  assert.equal(abs.grossTotal, 27000);
+});
+
+test('Fase 3 — Horas extra (+50%/+100%) e trabalho nocturno (+25%)', () => {
+  // Salario base 20.800 -> valor/hora = 20800 / 208 = 100 MT/h
+  const res = calculateEmployeeMonthlyPayroll(
+    baseInput({
+      baseSalary: 20800,
+      overtime50Hours: 4, // 4 * 100 * 1.5 = 600
+      overtime100Hours: 2, // 2 * 100 * 2.0 = 400
+      nightHours: 8, // 8 * 100 * 0.25 = 200
+    })
+  );
+  assert.equal(res.overtime50Amount, 600);
+  assert.equal(res.overtime100Amount, 400);
+  assert.equal(res.nightShiftAmount, 200);
+  assert.equal(res.grossTotal, 22000);
+});
+
+test('Fase 3 — Rubrica isenta de INSS mas sujeita a IRPS', () => {
+  const res = calculateEmployeeMonthlyPayroll(
+    baseInput({
+      baseSalary: 30000,
+      extras: [
+        {
+          label: 'Subsídio de alimentação',
+          kind: 'earning',
+          amount: 5000,
+          subjectToIrps: true,
+          subjectToInss: false,
+          isRegular: true,
+        },
+        {
+          label: 'Adiantamento salarial',
+          kind: 'deduction',
+          amount: 2000,
+          subjectToIrps: false,
+          subjectToInss: false,
+          isRegular: false,
+        },
+      ],
+    })
+  );
+  assert.equal(res.grossTotal, 35000);
+  assert.equal(res.irpsTaxableBase, 35000);
+  assert.equal(res.inssTaxableBase, 30000);
+  assert.equal(res.inssEmployee, 900);
+  assert.equal(res.otherDeductions, 2000);
+});
+
+test('Fase 3 — Alertas automáticos (mínimo, líquido negativo, dados em falta e variação > 20%)', () => {
+  const res = calculateEmployeeMonthlyPayroll(
+    baseInput({
+      baseSalary: 8000,
+      minWageAmount: 10845,
+      hasNuit: false,
+      hasInss: false,
+      hasBankAccount: false,
+      previousNetSalary: 20000,
+      extras: [
+        {
+          label: 'Desconto extraordinário',
+          kind: 'deduction',
+          amount: 10000,
+          subjectToIrps: false,
+          subjectToInss: false,
+          isRegular: false,
+        },
+      ],
+    })
+  );
+  assert.ok(res.netTotal < 0);
+  assert.ok(res.alerts.some((a) => a.includes('abaixo do mínimo')));
+  assert.ok(res.alerts.some((a) => a.includes('Líquido negativo')));
+  assert.ok(res.alerts.some((a) => a.includes('NUIT')));
+  assert.ok(res.alerts.some((a) => a.includes('INSS')));
+  assert.ok(res.alerts.some((a) => a.includes('conta bancária')));
+  assert.ok(res.alerts.some((a) => a.includes('Variação anormal')));
+});
+
+test('Fase 3 — Migração 004 impõe FORCE ROW LEVEL SECURITY e imutabilidade no fecho', () => {
+  const sql = fs.readFileSync(
+    path.resolve(process.cwd(), 'migrations/004_phase3_payroll_schema.sql'),
+    'utf8'
+  );
+  for (const tbl of ['payroll_items', 'payroll_runs', 'payroll_adjustments', 'payroll_lines']) {
+    assert.ok(sql.includes(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY;`), `ENABLE RLS em falta: ${tbl}`);
+    assert.ok(sql.includes(`ALTER TABLE ${tbl} FORCE ROW LEVEL SECURITY;`), `FORCE RLS em falta: ${tbl}`);
+  }
+  assert.ok(sql.includes('trg_protect_closed_payroll_runs'));
+  assert.ok(sql.includes('trg_protect_closed_payroll_lines'));
+});
