@@ -48,7 +48,8 @@ function getJwks() {
     cachedJwks = createRemoteJWKSet(new URL(jwksUrl));
     cachedJwksUrl = jwksUrl;
   }
-  return { jwks: cachedJwks, issuer: authBaseUrl };
+  const issuer = new URL(authBaseUrl).origin;
+  return { jwks: cachedJwks, issuer };
 }
 
 export async function verifyBearerJwt(token: string): Promise<{
