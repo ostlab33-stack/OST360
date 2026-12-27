@@ -2,14 +2,44 @@ import crypto from 'node:crypto';
 
 const ALGORITHM = 'aes-256-gcm';
 
+export function parseEncryptionKey(raw: string | undefined): Buffer | null {
+  if (!raw) return null;
+  let cleaned = raw.trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned) return null;
+
+  // 64 caracteres hexadecimais = exactamente 32 bytes
+  if (/^[0-9a-fA-F]{64}$/.test(cleaned)) {
+    return Buffer.from(cleaned, 'hex');
+  }
+
+  // Base64 / Base64URL estrito = exactamente 32 bytes
+  if (/^[A-Za-z0-9+/=_-]+$/.test(cleaned)) {
+    const normalized = cleaned.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    const padded = normalized + '='.repeat(padLen);
+    const buf = Buffer.from(padded, 'base64');
+    if (buf.length === 32) {
+      return buf;
+    }
+  }
+
+  return null;
+}
+
 function getEncryptionKey(): Buffer {
   const raw = process.env.ENCRYPTION_KEY;
-  if (!raw) {
+  if (!raw?.trim()) {
     throw new Error('ENCRYPTION_KEY não configurada no servidor.');
   }
-  const buf = Buffer.from(raw, 'base64');
-  if (buf.length !== 32) {
-    throw new Error('ENCRYPTION_KEY deve conter exactamente 32 bytes em base64.');
+  const buf = parseEncryptionKey(raw);
+  if (!buf) {
+    throw new Error('ENCRYPTION_KEY deve conter exactamente 32 bytes em base64 (44 caracteres) ou hex (64 caracteres).');
   }
   return buf;
 }

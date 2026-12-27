@@ -13,6 +13,7 @@ export interface EnvironmentStatus {
   migrationDatabaseConfigured: boolean;
   neonAuthConfigured: boolean;
   encryptionKeyConfigured: boolean;
+  encryptionKeyState?: 'ok' | 'missing' | 'invalid';
   emailServiceConfigured: boolean;
   fileStorageDriver: 'pg' | 's3';
   missingVars: string[];

@@ -1,5 +1,6 @@
 import { Pool, type PoolClient } from 'pg';
 import type { EnvironmentStatus } from '../shared/types.ts';
+import { parseEncryptionKey } from './crypto.ts';
 
 let poolInstance: Pool | null = null;
 
@@ -27,15 +28,14 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
   const databaseConfigured = Boolean(process.env.DATABASE_URL?.trim());
   const migrationDatabaseConfigured = Boolean(process.env.MIGRATION_DATABASE_URL?.trim());
   const neonAuthConfigured = Boolean(process.env.NEON_AUTH_BASE_URL?.trim());
-  const encryptionKeyConfigured = (() => {
-    const raw = process.env.ENCRYPTION_KEY?.trim();
-    if (!raw) return false;
-    try {
-      return Buffer.from(raw, 'base64').length === 32;
-    } catch {
-      return false;
-    }
-  })();
+  const rawEncryptionKey = process.env.ENCRYPTION_KEY?.trim();
+  const parsedEncryptionKey = parseEncryptionKey(rawEncryptionKey);
+  const encryptionKeyConfigured = parsedEncryptionKey !== null;
+  const encryptionKeyState: 'ok' | 'missing' | 'invalid' = encryptionKeyConfigured
+    ? 'ok'
+    : rawEncryptionKey
+      ? 'invalid'
+      : 'missing';
 
   const missingVars: string[] = [];
   if (!databaseConfigured) missingVars.push('DATABASE_URL');
@@ -135,6 +135,7 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
     migrationDatabaseConfigured,
     neonAuthConfigured,
     encryptionKeyConfigured,
+    encryptionKeyState,
     emailServiceConfigured: false,
     fileStorageDriver: 'pg',
     missingVars,
