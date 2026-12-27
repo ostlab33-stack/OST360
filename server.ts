@@ -24,7 +24,7 @@ import type { AuthenticatedRequest } from './server/auth.ts';
 const PORT = Number(process.env.PORT ?? 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-async function bootstrap() {
+export async function createApp({ includeFrontend = true }: { includeFrontend?: boolean } = {}) {
   const app = express();
   app.set('trust proxy', 1);
 
@@ -160,13 +160,13 @@ async function bootstrap() {
 
   // Frontend Vite em dev ou build estatico em producao
   const distDir = path.resolve(process.cwd(), 'dist');
-  if (!isProduction) {
+  if (includeFrontend && !isProduction) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else if (fs.existsSync(distDir)) {
+  } else if (includeFrontend && fs.existsSync(distDir)) {
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
@@ -186,12 +186,18 @@ async function bootstrap() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`OST Business360 server listening on http://localhost:${PORT}`);
-  });
+  return app;
 }
 
-bootstrap().catch((err) => {
-  console.error('Falha ao iniciar servidor:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  createApp()
+    .then((app) => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`OST Business360 server listening on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Falha ao iniciar servidor:', err);
+      process.exit(1);
+    });
+}
