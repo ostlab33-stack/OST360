@@ -12,6 +12,7 @@ import {
   type AuthenticatedRequest,
 } from '../auth.ts';
 import { writeAuditLog } from '../audit.ts';
+import { decryptSensitive } from '../crypto.ts';
 import { withTenantTransaction } from '../db.ts';
 import type { LegalIrpsBracket } from '../../shared/types.ts';
 
@@ -839,7 +840,7 @@ router.get('/payroll/runs/:id/export/:type', requireTenant, requirePermission('s
   if (!ensureNonEmployeeManager(req, res)) return;
   const { id, type } = req.params;
   if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
-  if (!['bank_csv', 'inss_csv', 'irps_csv'].includes(type)) {
+  if (!['bank_csv', 'mobile_money_csv', 'inss_csv', 'irps_csv'].includes(type)) {
     return res.status(400).json({ error: 'Tipo de mapa inválido.' });
   }
   const t = req.tenant!;
@@ -849,7 +850,11 @@ router.get('/payroll/runs/:id/export/:type', requireTenant, requirePermission('s
     const run = runRes.rows[0];
     if (!run) return null;
     const linesRes = await client.query(
-      `SELECT * FROM payroll_lines WHERE run_id = $1 ORDER BY employee_name ASC`,
+      `SELECT pl.*, e.bank_account_enc, e.bank_nib_enc, e.payment_method, e.mobile_money_number
+       FROM payroll_lines pl
+       JOIN employees e ON e.id = pl.employee_id
+       WHERE pl.run_id = $1
+       ORDER BY pl.employee_name ASC`,
       [id]
     );
 
@@ -859,19 +864,39 @@ router.get('/payroll/runs/:id/export/:type', requireTenant, requirePermission('s
 
     if (type === 'bank_csv') {
       filename = `ost-mapa-bancario-${run.period_month}.csv`;
-      header = ['Código', 'Colaborador', 'Banco', 'Conta (últimos 4)', 'Líquido (MZN)', 'Período'];
-      bodyLines = linesRes.rows.map((l) =>
+      header = ['Código', 'Colaborador', 'Banco', 'Conta completa', 'NIB completo', 'Líquido (MZN)', 'Período'];
+      bodyLines = linesRes.rows
+        .filter((l) => l.payment_method === 'transferencia')
+        .map((l) =>
         [
           l.employee_code,
           l.employee_name,
           l.bank_name ?? 'Por preencher',
-          l.bank_account_last4 ? `****${l.bank_account_last4}` : 'Por preencher',
+          l.bank_account_enc ? decryptSensitive(l.bank_account_enc) : 'Por preencher',
+          l.bank_nib_enc ? decryptSensitive(l.bank_nib_enc) : 'Por preencher',
           Number(l.net_total).toFixed(2),
           run.period_month,
         ]
           .map(csvCell)
           .join(';')
       );
+    } else if (type === 'mobile_money_csv') {
+      filename = `ost-mapa-carteiras-moveis-${run.period_month}.csv`;
+      header = ['Código', 'Colaborador', 'Carteira', 'N.º móvel', 'Líquido (MZN)', 'Período'];
+      bodyLines = linesRes.rows
+        .filter((l) => ['mpesa', 'emola', 'mkesh'].includes(l.payment_method))
+        .map((l) =>
+          [
+            l.employee_code,
+            l.employee_name,
+            l.payment_method,
+            l.mobile_money_number ?? 'Por preencher',
+            Number(l.net_total).toFixed(2),
+            run.period_month,
+          ]
+            .map(csvCell)
+            .join(';')
+        );
     } else if (type === 'inss_csv') {
       filename = `ost-mapa-inss-${run.period_month}.csv`;
       header = [
@@ -934,10 +959,15 @@ router.get('/payroll/runs/:id/export/:type', requireTenant, requirePermission('s
       companyId: t.companyId,
       actorMembershipId: t.membershipId,
       actorEmail: t.email,
-      action: `payroll_run.export_${type}`,
+      action: 'payroll_export',
       entityType: 'payroll_runs',
       entityId: id,
-      after: { type, rows: linesRes.rows.length, period_month: run.period_month },
+      after: {
+        type,
+        rows: bodyLines.length,
+        period_month: run.period_month,
+        sensitive_bank_data: type === 'bank_csv',
+      },
       ipPrefix: req.ipPrefix,
       requestId: req.requestId,
     });

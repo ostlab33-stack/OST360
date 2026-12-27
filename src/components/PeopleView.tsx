@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Briefcase, Calculator, CalendarDays, Clock, FileText, Lock, Target, Upload, UserCheck, Users, UserX } from 'lucide-react';
 import {
   ATTENDANCE_STATUSES,
@@ -9,6 +9,8 @@ import {
   DOC_TYPE_LABELS,
   LEAVE_TYPES,
   LEAVE_TYPE_LABELS,
+  PAYMENT_METHODS,
+  PAYMENT_METHOD_LABELS,
   TECHNICAL_LEVELS,
   TECHNICAL_LEVEL_LABELS,
   type AttendanceStatus,
@@ -18,8 +20,10 @@ import {
   type EmployeeRecord,
   type ForeignQuotaSummary,
   type LeaveType,
+  type PaymentMethod,
   type TechnicalLevel,
 } from '../../shared/hrSchemas.ts';
+import { MOZAMBIQUE_PROVINCES } from '../../shared/constants.ts';
 import type { CalculationExplanation, SessionContext } from '../../shared/types.ts';
 import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import { apiRequest } from '../lib/api.ts';
@@ -49,6 +53,420 @@ const TABS: Array<{ key: PeopleTab; label: string; icon: typeof Users }> = [
   { key: 'portal', label: 'Portal', icon: UserCheck },
 ];
 
+interface EmployeeFormState {
+  employee_code: string;
+  full_name: string;
+  email: string;
+  phone: string;
+  birth_date: string;
+  gender: '' | 'M' | 'F' | 'outro';
+  nationality: string;
+  is_foreign: boolean;
+  id_doc_type: 'bi' | 'passaporte' | 'dire';
+  id_doc_number: string;
+  id_doc_expiry: string;
+  nuit: string;
+  inss_number: string;
+  dependents_count: string;
+  address: string;
+  department_id: string;
+  job_title_id: string;
+  cost_center_id: string;
+  establishment_id: string;
+  manager_employee_id: string;
+  membership_id: string;
+  hire_date: string;
+  technical_level: TechnicalLevel;
+  base_salary: string;
+  bank_name: string;
+  bank_account_number: string;
+  bank_nib: string;
+  work_permit_number: string;
+  work_permit_expiry: string;
+  marital_status: string;
+  birthplace: string;
+  province: string;
+  district: string;
+  personal_email: string;
+  alt_phone: string;
+  professional_category: string;
+  education_level: string;
+  payment_method: PaymentMethod;
+  mobile_money_number: string;
+  photo_file_id: string;
+  status: 'active' | 'inactive' | 'terminated';
+  emergency_contacts: Array<{ full_name: string; relationship: string; phone: string }>;
+  dependents: Array<{ full_name: string; relationship: string; birth_date: string }>;
+}
+
+interface EmployeeLookups {
+  departments: Array<{ id: string; name: string }>;
+  jobTitles: Array<{ id: string; name: string }>;
+  costCenters: Array<{ id: string; name: string }>;
+  establishments: Array<{ id: string; name: string }>;
+  managers: Array<{ id: string; full_name: string }>;
+  users: Array<{ id: string; full_name: string; email: string }>;
+}
+
+const EMPTY_EMPLOYEE_FORM: EmployeeFormState = {
+  employee_code: '',
+  full_name: '',
+  email: '',
+  phone: '',
+  birth_date: '',
+  gender: '',
+  nationality: 'Moçambicana',
+  is_foreign: false,
+  id_doc_type: 'bi',
+  id_doc_number: '',
+  id_doc_expiry: '',
+  nuit: '',
+  inss_number: '',
+  dependents_count: '0',
+  address: '',
+  department_id: '',
+  job_title_id: '',
+  cost_center_id: '',
+  establishment_id: '',
+  manager_employee_id: '',
+  membership_id: '',
+  hire_date: new Date().toISOString().slice(0, 10),
+  technical_level: 'basico',
+  base_salary: '',
+  bank_name: '',
+  bank_account_number: '',
+  bank_nib: '',
+  work_permit_number: '',
+  work_permit_expiry: '',
+  marital_status: '',
+  birthplace: '',
+  province: '',
+  district: '',
+  personal_email: '',
+  alt_phone: '',
+  professional_category: '',
+  education_level: '',
+  payment_method: 'transferencia',
+  mobile_money_number: '',
+  photo_file_id: '',
+  status: 'active',
+  emergency_contacts: [],
+  dependents: [],
+};
+
+function maskSensitive(value: string | null | undefined): string {
+  if (!value) return '—';
+  const normalized = value.replace(/\s+/g, '');
+  if (normalized.length <= 4) return '••••';
+  return `••••${normalized.slice(-4)}`;
+}
+
+function FormField({
+  label,
+  error,
+  children,
+  className = '',
+}: {
+  label: string;
+  error?: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <label className={`block ${className}`}>
+      <span className="block text-[11px] font-medium text-slate-600 mb-1">{label}</span>
+      {children}
+      {error && <span className="block mt-1 text-[11px] text-red-700">{error}</span>}
+    </label>
+  );
+}
+
+function EmployeeFormFields({
+  form,
+  onChange,
+  lookups,
+  errors,
+  editing,
+  onSubmit,
+  onCancel,
+}: {
+  form: EmployeeFormState;
+  onChange: (next: EmployeeFormState) => void;
+  lookups: EmployeeLookups;
+  errors: Record<string, string>;
+  editing: boolean;
+  onSubmit: (event: FormEvent) => void;
+  onCancel: () => void;
+}) {
+  const inputClass = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px]';
+  const set = <K extends keyof EmployeeFormState>(key: K, value: EmployeeFormState[K]) =>
+    onChange({ ...form, [key]: value });
+
+  return (
+    <form onSubmit={onSubmit} className="bg-white border border-slate-200 rounded-xl p-5 space-y-6">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold text-slate-900">{editing ? 'Editar colaborador' : 'Registar novo colaborador'}</p>
+          <p className="mt-1 text-xs text-slate-500">Campos sensíveis vazios mantêm o valor actual na edição.</p>
+        </div>
+        {editing && (
+          <button type="button" onClick={onCancel} className="text-xs font-medium text-slate-600 hover:underline">
+            Cancelar edição
+          </button>
+        )}
+      </div>
+
+      <section className="space-y-3">
+        <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Pessoais</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <FormField label="Código do colaborador" error={errors.employee_code}>
+            <input required={!editing} value={form.employee_code} onChange={(e) => set('employee_code', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Nome completo" error={errors.full_name} className="sm:col-span-2">
+            <input required={!editing} value={form.full_name} onChange={(e) => set('full_name', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Data de nascimento" error={errors.birth_date}>
+            <input type="date" value={form.birth_date} onChange={(e) => set('birth_date', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Género">
+            <select value={form.gender} onChange={(e) => set('gender', e.target.value as EmployeeFormState['gender'])} className={inputClass}>
+              <option value="">Não informado</option>
+              <option value="M">Masculino</option>
+              <option value="F">Feminino</option>
+              <option value="outro">Outro</option>
+            </select>
+          </FormField>
+          <FormField label="Estado civil">
+            <input value={form.marital_status} onChange={(e) => set('marital_status', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Naturalidade">
+            <input value={form.birthplace} onChange={(e) => set('birthplace', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Dependentes (legado)">
+            <input type="number" min="0" value={form.dependents_count} onChange={(e) => set('dependents_count', e.target.value)} className={`${inputClass} font-mono`} />
+          </FormField>
+          <FormField label="Nacionalidade">
+            <input value={form.nationality} onChange={(e) => set('nationality', e.target.value)} className={inputClass} />
+          </FormField>
+          <label className="flex items-center gap-2 text-xs text-slate-700 min-h-[40px] mt-5">
+            <input type="checkbox" checked={form.is_foreign} onChange={(e) => set('is_foreign', e.target.checked)} />
+            Trabalhador estrangeiro
+          </label>
+        </div>
+      </section>
+      <section className="space-y-3">
+        <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Contactos</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <FormField label="E-mail profissional" error={errors.email}>
+            <input type="email" value={form.email} onChange={(e) => set('email', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="E-mail pessoal" error={errors.personal_email}>
+            <input type="email" value={form.personal_email} onChange={(e) => set('personal_email', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Telefone principal" error={errors.phone}>
+            <input value={form.phone} onChange={(e) => set('phone', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Telefone alternativo" error={errors.alt_phone}>
+            <input value={form.alt_phone} onChange={(e) => set('alt_phone', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Província">
+            <select value={form.province} onChange={(e) => set('province', e.target.value)} className={inputClass}>
+              <option value="">Seleccione</option>
+              {MOZAMBIQUE_PROVINCES.map((province) => <option key={province} value={province}>{province}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Distrito">
+            <input value={form.district} onChange={(e) => set('district', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Morada" className="sm:col-span-2">
+            <input value={form.address} onChange={(e) => set('address', e.target.value)} className={inputClass} />
+          </FormField>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Identificação</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <FormField label="Tipo de documento">
+            <select value={form.id_doc_type} onChange={(e) => set('id_doc_type', e.target.value as EmployeeFormState['id_doc_type'])} className={inputClass}>
+              <option value="bi">BI</option>
+              <option value="passaporte">Passaporte</option>
+              <option value="dire">DIRE</option>
+            </select>
+          </FormField>
+          <FormField label={editing ? 'Novo nº do documento (vazio mantém)' : 'N.º do documento'} error={errors.id_doc_number}>
+            <input required={!editing} value={form.id_doc_number} onChange={(e) => set('id_doc_number', e.target.value)} className={`${inputClass} font-mono`} />
+          </FormField>
+          <FormField label="Validade do documento" error={errors.id_doc_expiry}>
+            <input type="date" value={form.id_doc_expiry} onChange={(e) => set('id_doc_expiry', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="NUIT (9 dígitos)" error={errors.nuit}>
+            <input value={form.nuit} maxLength={9} onChange={(e) => set('nuit', e.target.value.replace(/\D/g, ''))} className={`${inputClass} font-mono`} />
+          </FormField>
+          <FormField label="N.º INSS">
+            <input value={form.inss_number} onChange={(e) => set('inss_number', e.target.value)} className={`${inputClass} font-mono`} />
+          </FormField>
+          {form.is_foreign && (
+            <>
+              <FormField label="Autorização de trabalho" error={errors.work_permit_number}>
+                <input value={form.work_permit_number} onChange={(e) => set('work_permit_number', e.target.value)} className={inputClass} />
+              </FormField>
+              <FormField label="Validade da autorização" error={errors.work_permit_expiry}>
+                <input type="date" value={form.work_permit_expiry} onChange={(e) => set('work_permit_expiry', e.target.value)} className={inputClass} />
+              </FormField>
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Organização</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <FormField label="Departamento">
+            <select value={form.department_id} onChange={(e) => set('department_id', e.target.value)} className={inputClass}>
+              <option value="">Não atribuído</option>
+              {lookups.departments.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Cargo">
+            <select value={form.job_title_id} onChange={(e) => set('job_title_id', e.target.value)} className={inputClass}>
+              <option value="">Não atribuído</option>
+              {lookups.jobTitles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Centro de custo">
+            <select value={form.cost_center_id} onChange={(e) => set('cost_center_id', e.target.value)} className={inputClass}>
+              <option value="">Não atribuído</option>
+              {lookups.costCenters.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Estabelecimento">
+            <select value={form.establishment_id} onChange={(e) => set('establishment_id', e.target.value)} className={inputClass}>
+              <option value="">Não atribuído</option>
+              {lookups.establishments.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Chefia directa" error={errors.manager_employee_id}>
+            <select value={form.manager_employee_id} onChange={(e) => set('manager_employee_id', e.target.value)} className={inputClass}>
+              <option value="">Sem chefia</option>
+              {lookups.managers.map((item) => <option key={item.id} value={item.id}>{item.full_name}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Utilizador associado">
+            <select value={form.membership_id} onChange={(e) => set('membership_id', e.target.value)} className={inputClass}>
+              <option value="">Não associado</option>
+              {lookups.users.map((item) => <option key={item.id} value={item.id}>{item.full_name} · {item.email}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Data de admissão" error={errors.hire_date}>
+            <input required={!editing} type="date" value={form.hire_date} onChange={(e) => set('hire_date', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Nível técnico">
+            <select value={form.technical_level} onChange={(e) => set('technical_level', e.target.value as TechnicalLevel)} className={inputClass}>
+              {TECHNICAL_LEVELS.map((level) => <option key={level} value={level}>{TECHNICAL_LEVEL_LABELS[level]}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Categoria profissional">
+            <input value={form.professional_category} onChange={(e) => set('professional_category', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label="Habilitações">
+            <input value={form.education_level} onChange={(e) => set('education_level', e.target.value)} className={inputClass} />
+          </FormField>
+          {editing && (
+            <FormField label="Estado">
+              <select value={form.status} onChange={(e) => set('status', e.target.value as EmployeeFormState['status'])} className={inputClass}>
+                <option value="active">Activo</option>
+                <option value="inactive">Inactivo</option>
+                <option value="terminated">Terminado</option>
+              </select>
+            </FormField>
+          )}
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Remuneração / Pagamento</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <FormField label="Salário base (MT)" error={errors.base_salary}>
+            <input required={!editing} type="number" min="0" step="0.01" value={form.base_salary} onChange={(e) => set('base_salary', e.target.value)} className={`${inputClass} font-mono`} />
+          </FormField>
+          <FormField label="Método de pagamento">
+            <select value={form.payment_method} onChange={(e) => set('payment_method', e.target.value as PaymentMethod)} className={inputClass}>
+              {PAYMENT_METHODS.map((method) => <option key={method} value={method}>{PAYMENT_METHOD_LABELS[method]}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Banco">
+            <input value={form.bank_name} onChange={(e) => set('bank_name', e.target.value)} className={inputClass} />
+          </FormField>
+          <FormField label={editing ? 'Nova conta bancária (vazio mantém)' : 'Conta bancária'} error={errors.bank_account_number}>
+            <input value={form.bank_account_number} onChange={(e) => set('bank_account_number', e.target.value)} className={`${inputClass} font-mono`} />
+          </FormField>
+          <FormField label={editing ? 'Novo NIB (vazio mantém)' : 'NIB'} error={errors.bank_nib}>
+            <input value={form.bank_nib} onChange={(e) => set('bank_nib', e.target.value)} className={`${inputClass} font-mono`} />
+          </FormField>
+          {['mpesa', 'emola', 'mkesh'].includes(form.payment_method) && (
+            <FormField label="N.º móvel para pagamento" error={errors.mobile_money_number}>
+              <input value={form.mobile_money_number} onChange={(e) => set('mobile_money_number', e.target.value)} className={`${inputClass} font-mono`} />
+            </FormField>
+          )}
+          <FormField label="Foto (file_id)">
+            <input value={form.photo_file_id} onChange={(e) => set('photo_file_id', e.target.value)} className={`${inputClass} font-mono`} />
+          </FormField>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Dependentes</h3>
+        {form.dependents.map((dependent, index) => (
+          <div key={index} className="grid grid-cols-1 sm:grid-cols-4 gap-2 border border-slate-200 rounded-lg p-3">
+            <input placeholder="Nome" value={dependent.full_name} onChange={(e) => {
+              const dependents = [...form.dependents]; dependents[index] = { ...dependent, full_name: e.target.value }; set('dependents', dependents);
+            }} className={inputClass} />
+            <input placeholder="Parentesco" value={dependent.relationship} onChange={(e) => {
+              const dependents = [...form.dependents]; dependents[index] = { ...dependent, relationship: e.target.value }; set('dependents', dependents);
+            }} className={inputClass} />
+            <input type="date" value={dependent.birth_date} onChange={(e) => {
+              const dependents = [...form.dependents]; dependents[index] = { ...dependent, birth_date: e.target.value }; set('dependents', dependents);
+            }} className={inputClass} />
+            <button type="button" onClick={() => set('dependents', form.dependents.filter((_, i) => i !== index))} className="text-xs text-red-700">Remover</button>
+          </div>
+        ))}
+        <button type="button" onClick={() => set('dependents', [...form.dependents, { full_name: '', relationship: '', birth_date: '' }])} className="text-xs font-semibold text-brand-700">
+          + Adicionar dependente
+        </button>
+      </section>
+
+      <section className="space-y-3">
+        <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Contacto de emergência</h3>
+        {form.emergency_contacts.map((contact, index) => (
+          <div key={index} className="grid grid-cols-1 sm:grid-cols-4 gap-2 border border-slate-200 rounded-lg p-3">
+            <input placeholder="Nome" value={contact.full_name} onChange={(e) => {
+              const emergency_contacts = [...form.emergency_contacts]; emergency_contacts[index] = { ...contact, full_name: e.target.value }; set('emergency_contacts', emergency_contacts);
+            }} className={inputClass} />
+            <input placeholder="Parentesco" value={contact.relationship} onChange={(e) => {
+              const emergency_contacts = [...form.emergency_contacts]; emergency_contacts[index] = { ...contact, relationship: e.target.value }; set('emergency_contacts', emergency_contacts);
+            }} className={inputClass} />
+            <input placeholder="Telefone" value={contact.phone} onChange={(e) => {
+              const emergency_contacts = [...form.emergency_contacts]; emergency_contacts[index] = { ...contact, phone: e.target.value }; set('emergency_contacts', emergency_contacts);
+            }} className={inputClass} />
+            <button type="button" onClick={() => set('emergency_contacts', form.emergency_contacts.filter((_, i) => i !== index))} className="text-xs text-red-700">Remover</button>
+          </div>
+        ))}
+        <button type="button" onClick={() => set('emergency_contacts', [...form.emergency_contacts, { full_name: '', relationship: '', phone: '' }])} className="text-xs font-semibold text-brand-700">
+          + Adicionar contacto
+        </button>
+      </section>
+
+      <div className="flex justify-end gap-2">
+        {editing && <button type="button" onClick={onCancel} className="px-4 py-2 text-xs font-semibold border border-slate-300 rounded-lg">Cancelar</button>}
+        <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">
+          {editing ? 'Guardar alterações' : 'Registar colaborador'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export function PeopleView({
   session,
   activeTab,
@@ -67,32 +485,26 @@ export function PeopleView({
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [quota, setQuota] = useState<ForeignQuotaSummary | null>(null);
   const [expiringDocs, setExpiringDocs] = useState<Array<{ employee_id: string; full_name: string; label: string; expiry_date: string; days_left: number }>>([]);
-  const [empForm, setEmpForm] = useState({
-    employee_code: '',
-    full_name: '',
-    email: '',
-    phone: '',
-    nationality: 'Moçambicana',
-    is_foreign: false,
-    id_doc_type: 'bi' as 'bi' | 'passaporte' | 'dire',
-    id_doc_number: '',
-    id_doc_expiry: '',
-    nuit: '',
-    inss_number: '',
-    dependents_count: '0',
-    hire_date: new Date().toISOString().slice(0, 10),
-    technical_level: 'basico' as TechnicalLevel,
-    base_salary: '',
-    bank_name: '',
-    bank_account_number: '',
-    work_permit_expiry: '',
+  const [empForm, setEmpForm] = useState<EmployeeFormState>({ ...EMPTY_EMPLOYEE_FORM });
+  const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
+  const [employeeFieldErrors, setEmployeeFieldErrors] = useState<Record<string, string>>({});
+  const [lookups, setLookups] = useState<EmployeeLookups>({
+    departments: [],
+    jobTitles: [],
+    costCenters: [],
+    establishments: [],
+    managers: [],
+    users: [],
   });
   const [selectedEmpId, setSelectedEmpId] = useState<string | null>(null);
   const [empDetail, setEmpDetail] = useState<{
+    employee: EmployeeRecord;
     history: Array<{ id: string; effective_date: string; change_type: string; previous_salary: string | null; new_salary: string | null; reason: string | null }>;
-    documents: Array<{ id: string; doc_type: EmployeeDocType; doc_last4: string | null; expiry_date: string | null; notes: string | null }>;
+    documents: Array<{ id: string; doc_type: EmployeeDocType; doc_last4: string | null; issue_date: string | null; expiry_date: string | null; file_id: string | null; notes: string | null }>;
+    emergencyContacts: Array<{ id: string; full_name: string; relationship: string; phone: string }>;
+    dependents: Array<{ id: string; full_name: string; relationship: string; birth_date: string | null }>;
   } | null>(null);
-  const [docForm, setDocForm] = useState({ doc_type: 'bi' as EmployeeDocType, doc_number: '', expiry_date: '', notes: '' });
+  const [docForm, setDocForm] = useState({ doc_type: 'bi' as EmployeeDocType, doc_number: '', issue_date: '', expiry_date: '', notes: '', file_id: '' });
 
   // Contratos
   const [contracts, setContracts] = useState<ContractRecord[]>([]);
@@ -101,6 +513,7 @@ export function PeopleView({
     contract_type: 'prazo_certo' as ContractType,
     start_date: new Date().toISOString().slice(0, 10),
     end_date: '',
+    probation_end_date: '',
     probation_in_writing: true,
     weekly_hours: '48',
     base_salary: '',
@@ -165,11 +578,18 @@ export function PeopleView({
     setExpiringDocs(res.expiringDocs);
   }, []);
 
+  const loadLookups = useCallback(async () => {
+    setLookups(await apiRequest<EmployeeLookups>('/api/hr/lookups'));
+  }, []);
+
   const loadTab = useCallback(async (tab: PeopleTab) => {
     setLoading(true);
     setMessage(null);
     try {
       await loadEmployees();
+      if (tab === 'colaboradores') {
+        await loadLookups();
+      }
       if (tab === 'contratos') {
         setContracts(await apiRequest<ContractRecord[]>('/api/hr/contracts'));
       } else if (tab === 'assiduidade') {
@@ -200,7 +620,7 @@ export function PeopleView({
     } finally {
       setLoading(false);
     }
-  }, [loadEmployees, month]);
+  }, [loadEmployees, loadLookups, month]);
 
   useEffect(() => {
     void loadTab(activeTab);
@@ -208,33 +628,149 @@ export function PeopleView({
 
   async function openEmployeeDetail(id: string) {
     setSelectedEmpId(id);
-    const data = await apiRequest<typeof empDetail>(`/api/hr/employees/${id}/history`);
+    const data = await apiRequest<NonNullable<typeof empDetail>>(`/api/hr/employees/${id}/history`);
     setEmpDetail(data);
   }
 
-  async function handleCreateEmployee(e: FormEvent) {
+  function validateEmployeeForm(): Record<string, string> {
+    const errors: Record<string, string> = {};
+    if (!empForm.employee_code.trim()) errors.employee_code = 'Código obrigatório.';
+    if (empForm.full_name.trim().length < 2) errors.full_name = 'Nome completo obrigatório.';
+    if (empForm.nuit && !/^\d{9}$/.test(empForm.nuit)) errors.nuit = 'O NUIT deve ter 9 dígitos.';
+    if (empForm.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(empForm.email)) errors.email = 'E-mail inválido.';
+    if (empForm.personal_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(empForm.personal_email)) errors.personal_email = 'E-mail inválido.';
+    const phonePattern = /^(?:\+?[1-9]\d{7,14}|(?:2|8)\d{7})$/;
+    if (empForm.phone && !phonePattern.test(empForm.phone.replace(/[()\s-]/g, ''))) errors.phone = 'Telefone moçambicano ou internacional inválido.';
+    if (empForm.alt_phone && !phonePattern.test(empForm.alt_phone.replace(/[()\s-]/g, ''))) errors.alt_phone = 'Telefone alternativo inválido.';
+    if (['mpesa', 'emola', 'mkesh'].includes(empForm.payment_method) && !empForm.mobile_money_number.trim()) {
+      errors.mobile_money_number = 'Número móvel obrigatório para este método.';
+    }
+    if (editingEmployeeId && empForm.manager_employee_id === editingEmployeeId) {
+      errors.manager_employee_id = 'A chefia não pode ser o próprio colaborador.';
+    }
+    if (empForm.is_foreign && empForm.work_permit_expiry && empForm.work_permit_expiry <= empForm.hire_date) {
+      errors.work_permit_expiry = 'A validade deve ser posterior à admissão.';
+    }
+    if (!editingEmployeeId && !empForm.id_doc_number.trim()) errors.id_doc_number = 'Número do documento obrigatório.';
+    if (!editingEmployeeId && !empForm.base_salary) errors.base_salary = 'Salário base obrigatório.';
+    return errors;
+  }
+
+  async function handleSaveEmployee(e: FormEvent) {
     e.preventDefault();
+    const errors = validateEmployeeForm();
+    setEmployeeFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      setMessage({ tone: 'error', text: 'Corrija os campos assinalados.' });
+      return;
+    }
+
     try {
-      await apiRequest('/api/hr/employees', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...empForm,
-          dependents_count: Number(empForm.dependents_count) || 0,
-          base_salary: Number(empForm.base_salary) || 0,
-          email: empForm.email || null,
-          nuit: empForm.nuit || null,
-          id_doc_expiry: empForm.id_doc_expiry || null,
-          work_permit_expiry: empForm.work_permit_expiry || null,
-          bank_name: empForm.bank_name || null,
-          bank_account_number: empForm.bank_account_number || null,
-        }),
-      });
-      setEmpForm({ ...empForm, employee_code: '', full_name: '', id_doc_number: '', base_salary: '', bank_account_number: '' });
-      setMessage({ tone: 'success', text: 'Colaborador registado com documentos e conta bancária cifrados.' });
+      const payload = {
+        ...empForm,
+        dependents_count: Number(empForm.dependents_count) || 0,
+        base_salary: Number(empForm.base_salary) || 0,
+        email: empForm.email || null,
+        phone: empForm.phone || null,
+        birth_date: empForm.birth_date || null,
+        gender: empForm.gender || null,
+        id_doc_expiry: empForm.id_doc_expiry || null,
+        nuit: empForm.nuit || null,
+        inss_number: empForm.inss_number || null,
+        address: empForm.address || null,
+        department_id: empForm.department_id || null,
+        job_title_id: empForm.job_title_id || null,
+        cost_center_id: empForm.cost_center_id || null,
+        establishment_id: empForm.establishment_id || null,
+        manager_employee_id: empForm.manager_employee_id || null,
+        membership_id: empForm.membership_id || null,
+        bank_name: empForm.bank_name || null,
+        bank_account_number: empForm.bank_account_number || null,
+        bank_nib: empForm.bank_nib || null,
+        work_permit_number: empForm.work_permit_number || null,
+        work_permit_expiry: empForm.work_permit_expiry || null,
+        marital_status: empForm.marital_status || null,
+        birthplace: empForm.birthplace || null,
+        province: empForm.province || null,
+        district: empForm.district || null,
+        personal_email: empForm.personal_email || null,
+        alt_phone: empForm.alt_phone || null,
+        professional_category: empForm.professional_category || null,
+        education_level: empForm.education_level || null,
+        mobile_money_number: empForm.mobile_money_number || null,
+        photo_file_id: empForm.photo_file_id || null,
+        dependents: empForm.dependents.map((item) => ({ ...item, birth_date: item.birth_date || null })),
+      };
+      if (editingEmployeeId) {
+        await apiRequest(`/api/hr/employees/${editingEmployeeId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiRequest('/api/hr/employees', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
+      setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
+      setEditingEmployeeId(null);
+      setEmployeeFieldErrors({});
+      setMessage({ tone: 'success', text: editingEmployeeId ? 'Colaborador actualizado.' : 'Colaborador registado com dados cifrados.' });
       void loadTab('colaboradores');
     } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao registar colaborador.' });
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao guardar colaborador.' });
     }
+  }
+
+  async function startEditingEmployee(employee: EmployeeRecord) {
+    const detail = await apiRequest<NonNullable<typeof empDetail>>(`/api/hr/employees/${employee.id}/history`);
+    setEmpDetail(detail);
+    setEditingEmployeeId(employee.id);
+    setSelectedEmpId(null);
+    setEmployeeFieldErrors({});
+    setEmpForm({
+      ...EMPTY_EMPLOYEE_FORM,
+      employee_code: detail.employee.employee_code,
+      full_name: detail.employee.full_name,
+      email: detail.employee.email ?? '',
+      phone: detail.employee.phone ?? '',
+      birth_date: detail.employee.birth_date ?? '',
+      gender: (detail.employee.gender as EmployeeFormState['gender']) ?? '',
+      nationality: detail.employee.nationality,
+      is_foreign: detail.employee.is_foreign,
+      id_doc_type: detail.employee.id_doc_type,
+      id_doc_expiry: detail.employee.id_doc_expiry ?? '',
+      nuit: detail.employee.nuit ?? '',
+      inss_number: detail.employee.inss_number ?? '',
+      dependents_count: String(detail.employee.dependents_count),
+      address: detail.employee.address ?? '',
+      department_id: detail.employee.department_id ?? '',
+      job_title_id: detail.employee.job_title_id ?? '',
+      cost_center_id: detail.employee.cost_center_id ?? '',
+      establishment_id: detail.employee.establishment_id ?? '',
+      manager_employee_id: detail.employee.manager_employee_id ?? '',
+      membership_id: detail.employee.membership_id ?? '',
+      hire_date: detail.employee.hire_date,
+      technical_level: detail.employee.technical_level,
+      base_salary: detail.employee.base_salary,
+      bank_name: detail.employee.bank_name ?? '',
+      work_permit_number: detail.employee.work_permit_number ?? '',
+      work_permit_expiry: detail.employee.work_permit_expiry ?? '',
+      marital_status: detail.employee.marital_status ?? '',
+      birthplace: detail.employee.birthplace ?? '',
+      province: detail.employee.province ?? '',
+      district: detail.employee.district ?? '',
+      personal_email: detail.employee.personal_email ?? '',
+      alt_phone: detail.employee.alt_phone ?? '',
+      professional_category: detail.employee.professional_category ?? '',
+      education_level: detail.employee.education_level ?? '',
+      payment_method: detail.employee.payment_method,
+      mobile_money_number: detail.employee.mobile_money_number ?? '',
+      photo_file_id: detail.employee.photo_file_id ?? '',
+      status: detail.employee.status,
+      emergency_contacts: detail.emergencyContacts,
+      dependents: detail.dependents.map((item) => ({ ...item, birth_date: item.birth_date ?? '' })),
+    });
   }
 
   return (
@@ -307,42 +843,20 @@ export function PeopleView({
                 />
               )}
 
-              {perms?.can_create && (
-                <form onSubmit={handleCreateEmployee} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                  <p className="text-sm font-semibold text-slate-900">Registar novo colaborador</p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <input required placeholder="Código (ex.: COL-001)" value={empForm.employee_code} onChange={(e) => setEmpForm({ ...empForm, employee_code: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px]" />
-                    <input required placeholder="Nome completo" value={empForm.full_name} onChange={(e) => setEmpForm({ ...empForm, full_name: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px] sm:col-span-2" />
-                    <input type="email" placeholder="E-mail (opcional)" value={empForm.email} onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px]" />
-                    <select value={empForm.id_doc_type} onChange={(e) => setEmpForm({ ...empForm, id_doc_type: e.target.value as 'bi' | 'passaporte' | 'dire' })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px]">
-                      <option value="bi">BI</option>
-                      <option value="passaporte">Passaporte</option>
-                      <option value="dire">DIRE</option>
-                    </select>
-                    <input required placeholder="N.º do documento" value={empForm.id_doc_number} onChange={(e) => setEmpForm({ ...empForm, id_doc_number: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                    <input type="date" title="Validade do documento" value={empForm.id_doc_expiry} onChange={(e) => setEmpForm({ ...empForm, id_doc_expiry: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                    <input placeholder="NUIT (9 dígitos)" maxLength={9} value={empForm.nuit} onChange={(e) => setEmpForm({ ...empForm, nuit: e.target.value.replace(/\D/g, '') })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                    <input placeholder="N.º INSS" value={empForm.inss_number} onChange={(e) => setEmpForm({ ...empForm, inss_number: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                    <input type="number" min="0" placeholder="Dependentes" value={empForm.dependents_count} onChange={(e) => setEmpForm({ ...empForm, dependents_count: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                    <input required type="date" title="Data de admissão" value={empForm.hire_date} onChange={(e) => setEmpForm({ ...empForm, hire_date: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                    <input required type="number" min="0" step="0.01" placeholder="Salário base (MT)" value={empForm.base_salary} onChange={(e) => setEmpForm({ ...empForm, base_salary: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                    <select value={empForm.technical_level} onChange={(e) => setEmpForm({ ...empForm, technical_level: e.target.value as TechnicalLevel })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px] sm:col-span-2">
-                      {TECHNICAL_LEVELS.map((l) => <option key={l} value={l}>{TECHNICAL_LEVEL_LABELS[l]}</option>)}
-                    </select>
-                    <input placeholder="Banco (opcional)" value={empForm.bank_name} onChange={(e) => setEmpForm({ ...empForm, bank_name: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px]" />
-                    <input placeholder="N.º conta bancária (cifrado)" value={empForm.bank_account_number} onChange={(e) => setEmpForm({ ...empForm, bank_account_number: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                    <label className="flex items-center gap-2 text-xs text-slate-700 min-h-[40px]">
-                      <input type="checkbox" checked={empForm.is_foreign} onChange={(e) => setEmpForm({ ...empForm, is_foreign: e.target.checked })} />
-                      Trabalhador estrangeiro
-                    </label>
-                    {empForm.is_foreign && (
-                      <input type="date" title="Validade autorização / DIRE" value={empForm.work_permit_expiry} onChange={(e) => setEmpForm({ ...empForm, work_permit_expiry: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                    )}
-                  </div>
-                  <div className="flex justify-end">
-                    <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">Registar colaborador</button>
-                  </div>
-                </form>
+              {(perms?.can_create || perms?.can_edit) && (
+                <EmployeeFormFields
+                  form={empForm}
+                  onChange={setEmpForm}
+                  lookups={lookups}
+                  errors={employeeFieldErrors}
+                  editing={Boolean(editingEmployeeId)}
+                  onSubmit={handleSaveEmployee}
+                  onCancel={() => {
+                    setEditingEmployeeId(null);
+                    setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
+                    setEmployeeFieldErrors({});
+                  }}
+                />
               )}
 
               {employees.length === 0 ? (
@@ -372,8 +886,11 @@ export function PeopleView({
                           <td className="px-4 py-2.5 font-mono">{formatDateMz(e.hire_date)}</td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums">{e.dependents_count}</td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums">{formatMzn(e.base_salary)}</td>
-                          <td className="px-4 py-2.5 text-right">
-                            <button type="button" onClick={() => void openEmployeeDetail(e.id)} className="text-brand-700 font-medium hover:underline">Histórico / Docs</button>
+                          <td className="px-4 py-2.5 text-right space-x-3">
+                            {perms?.can_edit && (
+                              <button type="button" onClick={() => void startEditingEmployee(e)} className="text-brand-700 font-medium hover:underline">Editar</button>
+                            )}
+                            <button type="button" onClick={() => void openEmployeeDetail(e.id)} className="text-brand-700 font-medium hover:underline">Ficha / Docs</button>
                           </td>
                         </tr>
                       ))}
@@ -386,9 +903,94 @@ export function PeopleView({
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
                   <div className="w-full max-w-2xl bg-white rounded-xl border border-slate-200 p-6 space-y-5 max-h-[85vh] overflow-y-auto">
                     <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-                      <h3 className="font-semibold text-slate-900">Histórico e documentos</h3>
+                      <h3 className="font-semibold text-slate-900">Ficha, histórico e documentos</h3>
                       <button type="button" onClick={() => setSelectedEmpId(null)} className="text-xs font-medium text-slate-600 hover:underline">Fechar</button>
                     </div>
+                    <section className="space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-xs font-semibold text-slate-800">Dados pessoais e organização</p>
+                        <select
+                          value={empDetail.employee.status}
+                          onChange={async (e) => {
+                            await apiRequest(`/api/hr/employees/${selectedEmpId}`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ status: e.target.value }),
+                            });
+                            await openEmployeeDetail(selectedEmpId);
+                            void loadTab('colaboradores');
+                          }}
+                          className="rounded border border-slate-300 px-2 py-1 text-xs"
+                        >
+                          <option value="active">Activo</option>
+                          <option value="inactive">Inactivo</option>
+                          <option value="terminated">Terminado</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                        {[
+                          ['Nome', empDetail.employee.full_name],
+                          ['Código', empDetail.employee.employee_code],
+                          ['E-mail', empDetail.employee.email],
+                          ['Telefone', empDetail.employee.phone],
+                          ['Nacionalidade', empDetail.employee.nationality],
+                          ['Data de nascimento', empDetail.employee.birth_date],
+                          ['Estado civil', empDetail.employee.marital_status],
+                          ['Naturalidade', empDetail.employee.birthplace],
+                          ['Província', empDetail.employee.province],
+                          ['Distrito', empDetail.employee.district],
+                          ['Morada', empDetail.employee.address],
+                          ['Departamento', empDetail.employee.department_name],
+                          ['Cargo', empDetail.employee.job_title_name],
+                          ['Centro de custo', empDetail.employee.cost_center_id],
+                          ['Estabelecimento', empDetail.employee.establishment_id],
+                          ['Chefia', empDetail.employee.manager_employee_id],
+                          ['Utilizador', empDetail.employee.membership_id],
+                          ['Admissão', empDetail.employee.hire_date],
+                          ['Nível técnico', empDetail.employee.technical_level],
+                          ['Categoria profissional', empDetail.employee.professional_category],
+                          ['Habilitações', empDetail.employee.education_level],
+                          ['Salário base', formatMzn(empDetail.employee.base_salary)],
+                          ['Pagamento', empDetail.employee.payment_method],
+                          ['N.º móvel', empDetail.employee.mobile_money_number],
+                          ['NUIT', maskSensitive(empDetail.employee.nuit)],
+                          ['Documento', `${empDetail.employee.id_doc_type.toUpperCase()} ${maskSensitive(empDetail.employee.id_doc_last4)}`],
+                          ['Conta bancária', maskSensitive(empDetail.employee.bank_account_last4)],
+                          ['NIB', maskSensitive(empDetail.employee.bank_nib_last4)],
+                          ['Autorização', empDetail.employee.work_permit_number],
+                          ['Validade autorização', empDetail.employee.work_permit_expiry],
+                          ['Foto file_id', empDetail.employee.photo_file_id],
+                        ].map(([label, value]) => (
+                          <div key={label} className="border border-slate-200 rounded-lg p-2">
+                            <p className="text-slate-500">{label}</p>
+                            <p className="mt-0.5 font-medium text-slate-900 break-words">{value || '—'}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                    <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800 mb-2">Dependentes</p>
+                        <ul className="border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
+                          {empDetail.dependents.length === 0 ? <li className="p-3 text-slate-500">Sem dependentes.</li> : empDetail.dependents.map((item) => (
+                            <li key={item.id} className="p-3">
+                              <p className="font-medium">{item.full_name} · {item.relationship}</p>
+                              <p className="text-slate-500">{item.birth_date ? formatDateMz(item.birth_date) : 'Data não informada'}</p>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800 mb-2">Emergência</p>
+                        <ul className="border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
+                          {empDetail.emergencyContacts.length === 0 ? <li className="p-3 text-slate-500">Sem contactos.</li> : empDetail.emergencyContacts.map((item) => (
+                            <li key={item.id} className="p-3">
+                              <p className="font-medium">{item.full_name} · {item.relationship}</p>
+                              <p className="text-slate-500">{item.phone}</p>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </section>
                     <div className="space-y-2 text-xs">
                       <p className="font-semibold text-slate-800">Histórico de cargos e salários</p>
                       <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
@@ -404,17 +1006,24 @@ export function PeopleView({
                       <form
                         onSubmit={async (e) => {
                           e.preventDefault();
+                          if (docForm.issue_date && docForm.expiry_date && docForm.expiry_date <= docForm.issue_date) {
+                            setMessage({ tone: 'error', text: 'A validade do documento deve ser posterior à emissão.' });
+                            return;
+                          }
                           await apiRequest(`/api/hr/employees/${selectedEmpId}/documents`, { method: 'POST', body: JSON.stringify(docForm) });
-                          setDocForm({ doc_type: 'bi', doc_number: '', expiry_date: '', notes: '' });
+                          setDocForm({ doc_type: 'bi', doc_number: '', issue_date: '', expiry_date: '', notes: '', file_id: '' });
                           void openEmployeeDetail(selectedEmpId);
                         }}
-                        className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-3 border-t border-slate-100"
+                        className="grid grid-cols-1 sm:grid-cols-6 gap-2 pt-3 border-t border-slate-100"
                       >
                         <select value={docForm.doc_type} onChange={(e) => setDocForm({ ...docForm, doc_type: e.target.value as EmployeeDocType })} className="rounded border border-slate-300 px-2 py-1.5 text-xs">
                           {DOC_TYPES.map((d) => <option key={d} value={d}>{DOC_TYPE_LABELS[d]}</option>)}
                         </select>
                         <input placeholder="N.º (cifrado)" value={docForm.doc_number} onChange={(e) => setDocForm({ ...docForm, doc_number: e.target.value })} className="rounded border border-slate-300 px-2 py-1.5 text-xs" />
+                        <input type="date" title="Data de emissão" value={docForm.issue_date} onChange={(e) => setDocForm({ ...docForm, issue_date: e.target.value })} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-mono" />
                         <input type="date" value={docForm.expiry_date} onChange={(e) => setDocForm({ ...docForm, expiry_date: e.target.value })} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-mono" />
+                        <input placeholder="Anexo file_id" value={docForm.file_id} onChange={(e) => setDocForm({ ...docForm, file_id: e.target.value })} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-mono" />
+                        <input placeholder="Observações" value={docForm.notes} onChange={(e) => setDocForm({ ...docForm, notes: e.target.value })} className="rounded border border-slate-300 px-2 py-1.5 text-xs" />
                         <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-brand-700 rounded">Adicionar doc</button>
                       </form>
                     )}
@@ -422,7 +1031,9 @@ export function PeopleView({
                       {empDetail.documents.length === 0 ? <li className="px-3 py-2 text-slate-500">Sem documentos extra registados.</li> : empDetail.documents.map((d) => (
                         <li key={d.id} className="px-3 py-2 flex justify-between">
                           <span>{DOC_TYPE_LABELS[d.doc_type]} {d.doc_last4 ? `••••${d.doc_last4}` : ''}</span>
-                          <span className="font-mono text-slate-500">Val.: {formatDateMz(d.expiry_date)}</span>
+                          <span className="font-mono text-slate-500">
+                            Emissão: {formatDateMz(d.issue_date)} · Val.: {formatDateMz(d.expiry_date)} · Anexo: {d.file_id ?? '—'}
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -451,6 +1062,7 @@ export function PeopleView({
                           weekly_hours: Number(contractForm.weekly_hours) || 48,
                           base_salary: Number(contractForm.base_salary) || 0,
                           end_date: contractForm.end_date || null,
+                          probation_end_date: contractForm.probation_end_date || null,
                         }),
                       });
                       setMessage({ tone: 'success', text: 'Contrato criado com sucesso.' });
@@ -470,7 +1082,10 @@ export function PeopleView({
                   </select>
                   <input required type="date" title="Início" value={contractForm.start_date} onChange={(e) => setContractForm({ ...contractForm, start_date: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
                   <input type="date" title="Fim (se aplicável)" value={contractForm.end_date} onChange={(e) => setContractForm({ ...contractForm, end_date: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
+                  <input type="date" title="Fim do probatório" value={contractForm.probation_end_date} onChange={(e) => setContractForm({ ...contractForm, probation_end_date: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
                   <input required type="number" step="0.01" placeholder="Salário base (MT)" value={contractForm.base_salary} onChange={(e) => setContractForm({ ...contractForm, base_salary: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
+                  <input required type="number" min="1" max="60" step="0.5" placeholder="Horas semanais" value={contractForm.weekly_hours} onChange={(e) => setContractForm({ ...contractForm, weekly_hours: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
+                  <input placeholder="Observações" value={contractForm.notes} onChange={(e) => setContractForm({ ...contractForm, notes: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px] md:col-span-2" />
                   <label className="flex items-center gap-2 text-xs text-slate-700 min-h-[40px] md:col-span-2">
                     <input type="checkbox" checked={contractForm.probation_in_writing} onChange={(e) => setContractForm({ ...contractForm, probation_in_writing: e.target.checked })} />
                     Período probatório reduzido a escrito

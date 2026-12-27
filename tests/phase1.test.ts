@@ -17,6 +17,21 @@ import {
   verifyTotpCode,
 } from '../server/crypto.ts';
 import { redactSensitiveFields } from '../server/audit.ts';
+import { employeeUpdateSchema } from '../shared/hrSchemas.ts';
+
+test('PATCH parcial de colaborador — não aplica defaults nem altera campos omitidos', () => {
+  const parsed = employeeUpdateSchema.parse({
+    phone: '',
+    id_doc_number: '',
+    bank_account_number: '',
+  });
+  assert.equal(parsed.phone, '');
+  assert.equal(parsed.id_doc_number, '');
+  assert.equal(parsed.bank_account_number, '');
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'dependents_count'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'nationality'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'is_foreign'), false);
+});
 
 test('IRPS 2026 — Bruto 20.800 MT, 0 dependentes = 55 MT', () => {
   const res = calculateIrpsAndInss(20800, 0);

@@ -10,6 +10,18 @@ import {
   validateDoubleEntry,
 } from '../shared/mozambiqueFinanceEngine.ts';
 
+test('Fase 5 — exportações salariais incluem conta/NIB completos e carteiras móveis', () => {
+  const route = fs.readFileSync(path.resolve(process.cwd(), 'server/routes/payroll.ts'), 'utf8');
+  const ui = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PayrollView.tsx'), 'utf8');
+  assert.match(route, /Conta completa/);
+  assert.match(route, /NIB completo/);
+  assert.match(route, /decryptSensitive\(l\.bank_account_enc\)/);
+  assert.match(route, /decryptSensitive\(l\.bank_nib_enc\)/);
+  assert.match(route, /mobile_money_csv/);
+  assert.match(route, /payroll_export/);
+  assert.match(ui, /Carteiras móveis CSV/);
+});
+
 test('Fase 5 — Validação de partidas dobradas (débito = crédito)', () => {
   const ok = validateDoubleEntry([
     { debit: 11600, credit: 0 },

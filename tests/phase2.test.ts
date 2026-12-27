@@ -9,6 +9,21 @@ import {
   getMaxProbationMonths,
 } from '../shared/mozambiqueLaborEngine.ts';
 
+test('Migração 009 — perfil completo, RLS e dependentes sem perda de legado', () => {
+  const sql = fs.readFileSync(
+    path.resolve(process.cwd(), 'migrations/009_employee_profile_extensions.sql'),
+    'utf8'
+  );
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS marital_status/);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS payment_method/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS employee_emergency_contacts/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS employee_dependents/);
+  assert.match(sql, /ALTER TABLE employee_emergency_contacts ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /ALTER TABLE employee_dependents FORCE ROW LEVEL SECURITY/);
+  assert.match(sql, /IF v_count > 0 THEN/);
+  assert.match(sql, /Preserva dependents_count legado/);
+});
+
 test('Quota de estrangeiros (Decreto 88/2024): 10%, 8%, 5%', () => {
   const small = calculateForeignQuota(10, 1);
   assert.equal(small.maxAllowedPercent, 10);

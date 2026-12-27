@@ -412,12 +412,13 @@ export function PayrollView({
     }
   }
 
-  async function handleDownloadMap(type: 'bank_csv' | 'inss_csv' | 'irps_csv') {
+  async function handleDownloadMap(type: 'bank_csv' | 'mobile_money_csv' | 'inss_csv' | 'irps_csv') {
     if (!mapRunId) return;
     setMessage(null);
     const run = runs.find((r) => r.id === mapRunId);
     const names = {
       bank_csv: `ost-mapa-bancario-${run?.period_month ?? 'mes'}.csv`,
+      mobile_money_csv: `ost-mapa-carteiras-moveis-${run?.period_month ?? 'mes'}.csv`,
       inss_csv: `ost-mapa-inss-${run?.period_month ?? 'mes'}.csv`,
       irps_csv: `ost-mapa-irps-${run?.period_month ?? 'mes'}.csv`,
     };
@@ -1033,6 +1034,15 @@ export function PayrollView({
                 >
                   <Download className="w-3.5 h-3.5" />
                   Mapa bancário CSV
+                </button>
+                <button
+                  type="button"
+                  disabled={!mapRunId}
+                  onClick={() => void handleDownloadMap('mobile_money_csv')}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 min-h-[42px]"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Carteiras móveis CSV
                 </button>
                 <button
                   type="button"

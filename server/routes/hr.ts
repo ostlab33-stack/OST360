@@ -67,6 +67,29 @@ function buildEmployeeScopeSql(tenant: NonNullable<AuthenticatedRequest['tenant'
 // M2. COLABORADORES, QUOTA ESTRANGEIROS, DOCUMENTOS, CONTRATOS E HISTORICO
 // =========================================================================
 
+router.get('/hr/lookups', requireTenant, requirePermission('pessoas', 'can_view'), async (req: AuthenticatedRequest, res) => {
+  const t = req.tenant!;
+  const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    const [departments, jobTitles, costCenters, establishments, managers, users] = await Promise.all([
+      client.query(`SELECT id, name FROM departments ORDER BY name`),
+      client.query(`SELECT id, name FROM job_titles ORDER BY name`),
+      client.query(`SELECT id, name FROM cost_centers ORDER BY name`),
+      client.query(`SELECT id, name FROM establishments ORDER BY name`),
+      client.query(`SELECT id, full_name FROM employees WHERE status = 'active' ORDER BY full_name`),
+      client.query(`SELECT id, full_name, email FROM company_memberships WHERE status = 'active' ORDER BY full_name`),
+    ]);
+    return {
+      departments: departments.rows,
+      jobTitles: jobTitles.rows,
+      costCenters: costCenters.rows,
+      establishments: establishments.rows,
+      managers: managers.rows,
+      users: users.rows,
+    };
+  });
+  return res.json(data);
+});
+
 router.get('/hr/employees', requireTenant, requirePermission('pessoas', 'can_view'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
   const scope = buildEmployeeScopeSql(t, 1);
@@ -82,7 +105,12 @@ router.get('/hr/employees', requireTenant, requirePermission('pessoas', 'can_vie
               e.cost_center_id, e.establishment_id, e.manager_employee_id,
               e.membership_id, e.hire_date, e.technical_level, e.base_salary,
               e.bank_name, e.bank_account_last4,
+              e.bank_nib_last4,
               e.work_permit_number, e.work_permit_expiry,
+              e.marital_status, e.birthplace, e.province, e.district,
+              e.personal_email, e.alt_phone, e.professional_category,
+              e.education_level, e.payment_method, e.mobile_money_number,
+              e.photo_file_id,
               e.status, e.created_at
        FROM employees e
        LEFT JOIN departments d ON d.id = e.department_id
@@ -155,6 +183,7 @@ router.post('/hr/employees', requireTenant, requirePermission('pessoas', 'can_cr
     const idDocLast4 = d.id_doc_number.replace(/\s+/g, '').slice(-4);
     const bankAccEnc = d.bank_account_number ? encryptSensitive(d.bank_account_number) : null;
     const bankNibEnc = d.bank_nib ? encryptSensitive(d.bank_nib) : null;
+    const bankNibLast4 = d.bank_nib ? d.bank_nib.replace(/\s+/g, '').slice(-4) : null;
     const bankLast4 = d.bank_account_number ? d.bank_account_number.replace(/\s+/g, '').slice(-4) : null;
 
     const created = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
@@ -165,11 +194,15 @@ router.post('/hr/employees', requireTenant, requirePermission('pessoas', 'can_cr
           nuit, inss_number, dependents_count, address,
           department_id, job_title_id, cost_center_id, establishment_id, manager_employee_id, membership_id,
           hire_date, technical_level, base_salary,
-          bank_name, bank_account_enc, bank_nib_enc, bank_account_last4,
-          work_permit_number, work_permit_expiry
+          bank_name, bank_account_enc, bank_nib_enc, bank_account_last4, bank_nib_last4,
+          work_permit_number, work_permit_expiry,
+          marital_status, birthplace, province, district, personal_email,
+          alt_phone, professional_category, education_level, payment_method,
+          mobile_money_number, photo_file_id
         ) VALUES (
           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-          $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32
+          $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,
+          $33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44
         )
         RETURNING id, employee_code, full_name, is_foreign, hire_date, base_salary, status, id_doc_last4, bank_account_last4`,
         [
@@ -188,7 +221,7 @@ router.post('/hr/employees', requireTenant, requirePermission('pessoas', 'can_cr
           d.id_doc_expiry || null,
           d.nuit || null,
           d.inss_number ?? null,
-          d.dependents_count,
+          d.dependents.length > 0 ? d.dependents.length : d.dependents_count,
           d.address ?? null,
           d.department_id || null,
           d.job_title_id || null,
@@ -203,16 +236,46 @@ router.post('/hr/employees', requireTenant, requirePermission('pessoas', 'can_cr
           bankAccEnc,
           bankNibEnc,
           bankLast4,
+          bankNibLast4,
           d.work_permit_number ?? null,
           d.work_permit_expiry || null,
+          d.marital_status ?? null,
+          d.birthplace ?? null,
+          d.province ?? null,
+          d.district ?? null,
+          d.personal_email || null,
+          d.alt_phone ?? null,
+          d.professional_category ?? null,
+          d.education_level ?? null,
+          d.payment_method,
+          d.mobile_money_number ?? null,
+          d.photo_file_id || null,
         ]
       );
 
       const emp = r.rows[0];
+      for (const contact of d.emergency_contacts) {
+        await client.query(
+          `INSERT INTO employee_emergency_contacts (company_id, employee_id, full_name, relationship, phone)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [t.companyId, emp.id, contact.full_name, contact.relationship, contact.phone]
+        );
+      }
+      for (const dependent of d.dependents) {
+        await client.query(
+          `INSERT INTO employee_dependents (company_id, employee_id, full_name, relationship, birth_date)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [t.companyId, emp.id, dependent.full_name, dependent.relationship, dependent.birth_date || null]
+        );
+      }
       await client.query(
-        `INSERT INTO employee_history (company_id, employee_id, effective_date, change_type, new_job_title_id, new_salary, reason, recorded_by_membership_id)
-         VALUES ($1,$2,$3,'admissao',$4,$5,'Admissão inicial',$6)`,
-        [t.companyId, emp.id, d.hire_date, d.job_title_id || null, d.base_salary, t.membershipId]
+        `INSERT INTO employee_history (
+          company_id, employee_id, effective_date, change_type,
+          new_job_title_id, new_department_id, new_salary, new_status,
+          reason, recorded_by_membership_id
+        )
+         VALUES ($1,$2,$3,'admissao',$4,$5,$6,'active','Admissão inicial',$7)`,
+        [t.companyId, emp.id, d.hire_date, d.job_title_id || null, d.department_id || null, d.base_salary, t.membershipId]
       );
 
       await writeAuditLog(client, {
@@ -249,34 +312,139 @@ router.patch('/hr/employees/:id', requireTenant, requirePermission('pessoas', 'c
   }
   const t = req.tenant!;
   const d = parsed.data;
+  const updateFields = Object.keys(d).filter((key) => key !== 'change_reason');
+  if (updateFields.length === 0) {
+    return res.status(400).json({ error: 'Nenhum campo foi enviado para actualizar.' });
+  }
 
-  const updated = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+  let updated;
+  try {
+    updated = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
     const beforeRes = await client.query(`SELECT * FROM employees WHERE id = $1 FOR UPDATE`, [id]);
     const before = beforeRes.rows[0];
     if (!before) return null;
+    if (d.manager_employee_id === id) {
+      throw new Error('MANAGER_SELF');
+    }
+    const hireDate = d.hire_date ?? before.hire_date;
+    const isForeign = d.is_foreign ?? before.is_foreign;
+    if (isForeign && d.work_permit_expiry && d.work_permit_expiry <= hireDate) {
+      throw new Error('WORK_PERMIT_DATE');
+    }
 
-    const r = await client.query(
-      `UPDATE employees
-       SET full_name = COALESCE($2, full_name),
-           phone = COALESCE($3, phone),
-           dependents_count = COALESCE($4, dependents_count),
-           base_salary = COALESCE($5, base_salary),
-           status = COALESCE($6, status),
-           job_title_id = COALESCE($7, job_title_id),
-           department_id = COALESCE($8, department_id)
-       WHERE id = $1
-       RETURNING id, employee_code, full_name, status, base_salary, job_title_id, department_id, dependents_count`,
-      [
-        id,
-        d.full_name ?? null,
-        d.phone ?? null,
-        d.dependents_count ?? null,
-        d.base_salary ?? null,
-        d.status ?? null,
-        d.job_title_id || null,
-        d.department_id || null,
-      ]
-    );
+    const nullableEmptyFields = new Set([
+      'email', 'phone', 'birth_date', 'gender', 'id_doc_expiry', 'nuit',
+      'inss_number', 'address', 'department_id', 'job_title_id',
+      'cost_center_id', 'establishment_id', 'manager_employee_id',
+      'membership_id', 'bank_name', 'work_permit_number', 'work_permit_expiry',
+      'marital_status', 'birthplace', 'province', 'district',
+      'personal_email', 'alt_phone', 'professional_category', 'education_level',
+      'mobile_money_number', 'photo_file_id',
+    ]);
+    const updateMap: Record<string, string> = {
+      employee_code: 'employee_code',
+      full_name: 'full_name',
+      email: 'email',
+      phone: 'phone',
+      birth_date: 'birth_date',
+      gender: 'gender',
+      nationality: 'nationality',
+      is_foreign: 'is_foreign',
+      id_doc_type: 'id_doc_type',
+      id_doc_expiry: 'id_doc_expiry',
+      nuit: 'nuit',
+      inss_number: 'inss_number',
+      dependents_count: 'dependents_count',
+      address: 'address',
+      department_id: 'department_id',
+      job_title_id: 'job_title_id',
+      cost_center_id: 'cost_center_id',
+      establishment_id: 'establishment_id',
+      manager_employee_id: 'manager_employee_id',
+      membership_id: 'membership_id',
+      hire_date: 'hire_date',
+      technical_level: 'technical_level',
+      base_salary: 'base_salary',
+      bank_name: 'bank_name',
+      work_permit_number: 'work_permit_number',
+      work_permit_expiry: 'work_permit_expiry',
+      marital_status: 'marital_status',
+      birthplace: 'birthplace',
+      province: 'province',
+      district: 'district',
+      personal_email: 'personal_email',
+      alt_phone: 'alt_phone',
+      professional_category: 'professional_category',
+      education_level: 'education_level',
+      payment_method: 'payment_method',
+      mobile_money_number: 'mobile_money_number',
+      photo_file_id: 'photo_file_id',
+      status: 'status',
+    };
+    const assignments: string[] = [];
+    const params: unknown[] = [id];
+    for (const [field, column] of Object.entries(updateMap)) {
+      if (!Object.prototype.hasOwnProperty.call(d, field)) continue;
+      let value = d[field as keyof typeof d];
+      if (nullableEmptyFields.has(field) && value === '') value = null;
+      params.push(value);
+      assignments.push(`${column} = $${params.length}`);
+    }
+
+    if (typeof d.id_doc_number === 'string' && d.id_doc_number.trim()) {
+      params.push(encryptSensitive(d.id_doc_number));
+      assignments.push(`id_doc_number_enc = $${params.length}`);
+      params.push(d.id_doc_number.replace(/\s+/g, '').slice(-4));
+      assignments.push(`id_doc_last4 = $${params.length}`);
+    }
+    if (typeof d.bank_account_number === 'string' && d.bank_account_number.trim()) {
+      params.push(encryptSensitive(d.bank_account_number));
+      assignments.push(`bank_account_enc = $${params.length}`);
+      params.push(d.bank_account_number.replace(/\s+/g, '').slice(-4));
+      assignments.push(`bank_account_last4 = $${params.length}`);
+    }
+    if (typeof d.bank_nib === 'string' && d.bank_nib.trim()) {
+      params.push(encryptSensitive(d.bank_nib));
+      assignments.push(`bank_nib_enc = $${params.length}`);
+      params.push(d.bank_nib.replace(/\s+/g, '').slice(-4));
+      assignments.push(`bank_nib_last4 = $${params.length}`);
+    }
+
+    if (d.emergency_contacts !== undefined) {
+      await client.query(`DELETE FROM employee_emergency_contacts WHERE employee_id = $1`, [id]);
+      for (const contact of d.emergency_contacts) {
+        await client.query(
+          `INSERT INTO employee_emergency_contacts (company_id, employee_id, full_name, relationship, phone)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [t.companyId, id, contact.full_name, contact.relationship, contact.phone]
+        );
+      }
+    }
+    if (d.dependents !== undefined) {
+      await client.query(`DELETE FROM employee_dependents WHERE employee_id = $1`, [id]);
+      for (const dependent of d.dependents) {
+        await client.query(
+          `INSERT INTO employee_dependents (company_id, employee_id, full_name, relationship, birth_date)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [t.companyId, id, dependent.full_name, dependent.relationship, dependent.birth_date || null]
+        );
+      }
+    }
+
+    const r = assignments.length > 0
+      ? await client.query(
+          `UPDATE employees SET ${assignments.join(', ')}
+           WHERE id = $1
+           RETURNING id, employee_code, full_name, status, base_salary, job_title_id,
+                     department_id, dependents_count, id_doc_last4, bank_account_last4`,
+          params
+        )
+      : await client.query(
+          `SELECT id, employee_code, full_name, status, base_salary, job_title_id,
+                  department_id, dependents_count, id_doc_last4, bank_account_last4
+           FROM employees WHERE id = $1`,
+          [id]
+        );
     const after = r.rows[0];
 
     if (d.base_salary !== undefined && Number(d.base_salary) !== Number(before.base_salary)) {
@@ -284,6 +452,32 @@ router.patch('/hr/employees/:id', requireTenant, requirePermission('pessoas', 'c
         `INSERT INTO employee_history (company_id, employee_id, effective_date, change_type, previous_salary, new_salary, reason, recorded_by_membership_id)
          VALUES ($1,$2,CURRENT_DATE,'ajuste_salarial',$3,$4,$5,$6)`,
         [t.companyId, id, before.base_salary, d.base_salary, d.change_reason ?? 'Actualização salarial', t.membershipId]
+      );
+    }
+
+    if (d.job_title_id !== undefined && d.job_title_id !== before.job_title_id) {
+      await client.query(
+        `INSERT INTO employee_history (company_id, employee_id, effective_date, change_type, previous_job_title_id, new_job_title_id, reason, recorded_by_membership_id)
+         VALUES ($1,$2,CURRENT_DATE,'promocao',$3,$4,$5,$6)`,
+        [t.companyId, id, before.job_title_id, d.job_title_id || null, d.change_reason ?? 'Alteração de cargo', t.membershipId]
+      );
+    }
+
+    if (d.department_id !== undefined && d.department_id !== before.department_id) {
+      await client.query(
+        `INSERT INTO employee_history (company_id, employee_id, effective_date, change_type,
+                                       previous_department_id, new_department_id, reason, recorded_by_membership_id)
+         VALUES ($1,$2,CURRENT_DATE,'transferencia',$3,$4,$5,$6)`,
+        [t.companyId, id, before.department_id, d.department_id || null, d.change_reason ?? 'Alteração de departamento', t.membershipId]
+      );
+    }
+
+    if (d.status !== undefined && d.status !== before.status) {
+      await client.query(
+        `INSERT INTO employee_history (company_id, employee_id, effective_date, change_type,
+                                       previous_status, new_status, reason, recorded_by_membership_id)
+         VALUES ($1,$2,CURRENT_DATE,'alteracao_estado',$3,$4,$5,$6)`,
+        [t.companyId, id, before.status, d.status, d.change_reason ?? `Estado alterado de ${before.status} para ${d.status}`, t.membershipId]
       );
     }
 
@@ -299,10 +493,18 @@ router.patch('/hr/employees/:id', requireTenant, requirePermission('pessoas', 'c
       reason: d.change_reason ?? null,
       ipPrefix: req.ipPrefix,
       requestId: req.requestId,
+      });
+      return after;
     });
-
-    return after;
-  });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'MANAGER_SELF') {
+        return res.status(400).json({ error: 'A chefia não pode ser o próprio colaborador.', fieldErrors: { manager_employee_id: 'Seleccione outro colaborador.' } });
+      }
+      if (err instanceof Error && err.message === 'WORK_PERMIT_DATE') {
+        return res.status(400).json({ error: 'A validade da autorização deve ser posterior à admissão.', fieldErrors: { work_permit_expiry: 'Data inválida.' } });
+      }
+      throw err;
+    }
 
   if (!updated) return res.status(404).json({ error: 'Colaborador não encontrado.' });
   return res.json(updated);
@@ -317,11 +519,28 @@ router.get('/hr/employees/:id/history', requireTenant, requirePermission('pessoa
   const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
     const check = await client.query(`SELECT e.id FROM employees e WHERE e.id = $1 AND ${scope.clause}`, [id, ...scope.params]);
     if (!check.rowCount) return null;
-    const [hist, docs] = await Promise.all([
+    const [employee, hist, docs, emergencyContacts, dependents] = await Promise.all([
+      client.query(`SELECT * FROM employees WHERE id = $1`, [id]),
       client.query(`SELECT * FROM employee_history WHERE employee_id = $1 ORDER BY effective_date DESC, created_at DESC`, [id]),
-      client.query(`SELECT id, doc_type, doc_last4, issue_date, expiry_date, notes, created_at FROM employee_documents WHERE employee_id = $1 ORDER BY created_at DESC`, [id]),
+      client.query(`SELECT id, doc_type, doc_last4, issue_date, expiry_date, file_id, notes, created_at FROM employee_documents WHERE employee_id = $1 ORDER BY created_at DESC`, [id]),
+      client.query(`SELECT id, full_name, relationship, phone FROM employee_emergency_contacts WHERE employee_id = $1 ORDER BY created_at ASC`, [id]),
+      client.query(`SELECT id, full_name, relationship, birth_date FROM employee_dependents WHERE employee_id = $1 ORDER BY created_at ASC`, [id]),
     ]);
-    return { history: hist.rows, documents: docs.rows };
+    const employeeRow = employee.rows[0];
+    if (!employeeRow) return null;
+    const {
+      id_doc_number_enc: _idDocEnc,
+      bank_account_enc: _bankEnc,
+      bank_nib_enc: _bankNibEnc,
+      ...safeEmployee
+    } = employeeRow;
+    return {
+      employee: safeEmployee,
+      history: hist.rows,
+      documents: docs.rows,
+      emergencyContacts: emergencyContacts.rows,
+      dependents: dependents.rows,
+    };
   });
 
   if (!data) return res.status(404).json({ error: 'Colaborador não encontrado ou sem permissão.' });
@@ -340,10 +559,10 @@ router.post('/hr/employees/:id/documents', requireTenant, requirePermission('pes
     const docEnc = d.doc_number ? encryptSensitive(d.doc_number) : null;
     const docLast4 = d.doc_number ? d.doc_number.replace(/\s+/g, '').slice(-4) : null;
     const r = await client.query(
-      `INSERT INTO employee_documents (company_id, employee_id, doc_type, doc_number_enc, doc_last4, issue_date, expiry_date, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-       RETURNING id, doc_type, doc_last4, issue_date, expiry_date, notes, created_at`,
-      [t.companyId, id, d.doc_type, docEnc, docLast4, d.issue_date || null, d.expiry_date || null, d.notes ?? null]
+      `INSERT INTO employee_documents (company_id, employee_id, doc_type, doc_number_enc, doc_last4, issue_date, expiry_date, file_id, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       RETURNING id, doc_type, doc_last4, issue_date, expiry_date, file_id, notes, created_at`,
+      [t.companyId, id, d.doc_type, docEnc, docLast4, d.issue_date || null, d.expiry_date || null, d.file_id || null, d.notes ?? null]
     );
     await writeAuditLog(client, {
       companyId: t.companyId,

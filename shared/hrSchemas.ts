@@ -93,13 +93,50 @@ export const TECHNICAL_LEVEL_LABELS: Record<TechnicalLevel, string> = {
   superior_chefia: 'Técnico superior / chefia (probatório máx. 6 meses)',
 };
 
+export const PAYMENT_METHODS = [
+  'transferencia',
+  'mpesa',
+  'emola',
+  'mkesh',
+  'numerario',
+  'cheque',
+] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  transferencia: 'Transferência bancária',
+  mpesa: 'M-Pesa',
+  emola: 'e-Mola',
+  mkesh: 'M-Kesh',
+  numerario: 'Numerário',
+  cheque: 'Cheque',
+};
+
 const dateIso = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use o formato AAAA-MM-DD.');
+const phoneSchema = z.string().trim().regex(
+  /^(?:\+?[1-9]\d{7,14}|(?:2|8)\d{7})$/,
+  'Telefone moçambicano ou internacional inválido.'
+);
+
+export const emergencyContactSchema = z.object({
+  id: z.string().uuid().optional(),
+  full_name: z.string().trim().min(2).max(160),
+  relationship: z.string().trim().min(2).max(80),
+  phone: phoneSchema,
+});
+
+export const employeeDependentSchema = z.object({
+  id: z.string().uuid().optional(),
+  full_name: z.string().trim().min(2).max(160),
+  relationship: z.string().trim().min(2).max(80),
+  birth_date: dateIso.optional().nullable().or(z.literal('')),
+});
 
 export const employeeCreateSchema = z.object({
   employee_code: z.string().trim().min(1, 'Código obrigatório.').max(24),
   full_name: z.string().trim().min(2, 'Nome completo obrigatório.').max(160),
   email: z.string().trim().email('E-mail inválido.').max(160).optional().nullable().or(z.literal('')),
-  phone: z.string().trim().max(40).optional().nullable(),
+  phone: phoneSchema.optional().nullable().or(z.literal('')),
   birth_date: dateIso.optional().nullable().or(z.literal('')),
   gender: z.enum(['M', 'F', 'outro']).optional().nullable(),
   nationality: z.string().trim().min(2).max(80).default('Moçambicana'),
@@ -125,11 +162,89 @@ export const employeeCreateSchema = z.object({
   bank_nib: z.string().trim().max(40).optional().nullable(),
   work_permit_number: z.string().trim().max(80).optional().nullable(),
   work_permit_expiry: dateIso.optional().nullable().or(z.literal('')),
+  marital_status: z.string().trim().max(40).optional().nullable(),
+  birthplace: z.string().trim().max(120).optional().nullable(),
+  province: z.string().trim().max(80).optional().nullable(),
+  district: z.string().trim().max(120).optional().nullable(),
+  personal_email: z.string().trim().email().max(160).optional().nullable().or(z.literal('')),
+  alt_phone: phoneSchema.optional().nullable().or(z.literal('')),
+  professional_category: z.string().trim().max(120).optional().nullable(),
+  education_level: z.string().trim().max(120).optional().nullable(),
+  payment_method: z.enum(PAYMENT_METHODS).default('transferencia'),
+  mobile_money_number: z.string().trim().max(40).optional().nullable(),
+  photo_file_id: z.string().uuid().optional().nullable().or(z.literal('')),
+  emergency_contacts: z.array(emergencyContactSchema).default([]),
+  dependents: z.array(employeeDependentSchema).default([]),
+}).superRefine((value, ctx) => {
+  if (['mpesa', 'emola', 'mkesh'].includes(value.payment_method) && !value.mobile_money_number?.trim()) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['mobile_money_number'],
+      message: 'Número móvel obrigatório para este método.',
+    });
+  }
+  if (value.is_foreign && value.work_permit_expiry && value.work_permit_expiry <= value.hire_date) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['work_permit_expiry'],
+      message: 'A validade deve ser posterior à admissão.',
+    });
+  }
 });
 
-export const employeeUpdateSchema = employeeCreateSchema.partial().extend({
+export const employeeUpdateSchema = z.object({
+  employee_code: z.string().trim().min(1).max(24).optional(),
+  full_name: z.string().trim().min(2).max(160).optional(),
+  email: z.string().trim().email().max(160).optional().nullable().or(z.literal('')),
+  phone: phoneSchema.optional().nullable().or(z.literal('')),
+  birth_date: dateIso.optional().nullable().or(z.literal('')),
+  gender: z.enum(['M', 'F', 'outro']).optional().nullable(),
+  nationality: z.string().trim().min(2).max(80).optional(),
+  is_foreign: z.boolean().optional(),
+  id_doc_type: z.enum(['bi', 'passaporte', 'dire']).optional(),
+  id_doc_number: z.string().trim().min(4).max(60).optional().or(z.literal('')),
+  id_doc_expiry: dateIso.optional().nullable().or(z.literal('')),
+  nuit: z.string().trim().regex(/^\d{9}$/).optional().nullable().or(z.literal('')),
+  inss_number: z.string().trim().max(40).optional().nullable(),
+  dependents_count: z.number().int().min(0).max(20).optional(),
+  address: z.string().trim().max(250).optional().nullable(),
+  department_id: z.string().uuid().optional().nullable().or(z.literal('')),
+  job_title_id: z.string().uuid().optional().nullable().or(z.literal('')),
+  cost_center_id: z.string().uuid().optional().nullable().or(z.literal('')),
+  establishment_id: z.string().uuid().optional().nullable().or(z.literal('')),
+  manager_employee_id: z.string().uuid().optional().nullable().or(z.literal('')),
+  membership_id: z.string().uuid().optional().nullable().or(z.literal('')),
+  hire_date: dateIso.optional(),
+  technical_level: z.enum(TECHNICAL_LEVELS).optional(),
+  base_salary: z.number().min(0).max(100_000_000).optional(),
+  bank_name: z.string().trim().max(100).optional().nullable(),
+  bank_account_number: z.string().trim().max(60).optional().nullable().or(z.literal('')),
+  bank_nib: z.string().trim().max(40).optional().nullable().or(z.literal('')),
+  work_permit_number: z.string().trim().max(80).optional().nullable(),
+  work_permit_expiry: dateIso.optional().nullable().or(z.literal('')),
+  marital_status: z.string().trim().max(40).optional().nullable(),
+  birthplace: z.string().trim().max(120).optional().nullable(),
+  province: z.string().trim().max(80).optional().nullable(),
+  district: z.string().trim().max(120).optional().nullable(),
+  personal_email: z.string().trim().email().max(160).optional().nullable().or(z.literal('')),
+  alt_phone: phoneSchema.optional().nullable().or(z.literal('')),
+  professional_category: z.string().trim().max(120).optional().nullable(),
+  education_level: z.string().trim().max(120).optional().nullable(),
+  payment_method: z.enum(PAYMENT_METHODS).optional(),
+  mobile_money_number: z.string().trim().max(40).optional().nullable(),
+  photo_file_id: z.string().uuid().optional().nullable().or(z.literal('')),
+  emergency_contacts: z.array(emergencyContactSchema).optional(),
+  dependents: z.array(employeeDependentSchema).optional(),
   status: z.enum(['active', 'inactive', 'terminated']).optional(),
   change_reason: z.string().trim().max(240).optional(),
+}).superRefine((value, ctx) => {
+  if (['mpesa', 'emola', 'mkesh'].includes(value.payment_method ?? '') && !value.mobile_money_number?.trim()) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['mobile_money_number'],
+      message: 'Número móvel obrigatório para este método.',
+    });
+  }
 });
 
 export const contractCreateSchema = z.object({
@@ -158,6 +273,7 @@ export const employeeDocumentSchema = z.object({
   doc_number: z.string().trim().max(80).optional().nullable(),
   issue_date: dateIso.optional().nullable().or(z.literal('')),
   expiry_date: dateIso.optional().nullable().or(z.literal('')),
+  file_id: z.string().uuid().optional().nullable().or(z.literal('')),
   notes: z.string().trim().max(300).optional().nullable(),
 });
 
@@ -245,10 +361,38 @@ export interface EmployeeRecord {
   base_salary: string;
   bank_name: string | null;
   bank_account_last4: string | null;
+  bank_nib_last4: string | null;
   work_permit_number: string | null;
   work_permit_expiry: string | null;
+  marital_status: string | null;
+  birthplace: string | null;
+  province: string | null;
+  district: string | null;
+  personal_email: string | null;
+  alt_phone: string | null;
+  professional_category: string | null;
+  education_level: string | null;
+  payment_method: PaymentMethod;
+  mobile_money_number: string | null;
+  photo_file_id: string | null;
+  emergency_contacts?: EmployeeEmergencyContact[];
+  dependents?: EmployeeDependent[];
   status: 'active' | 'inactive' | 'terminated';
   created_at: string;
+}
+
+export interface EmployeeEmergencyContact {
+  id: string;
+  full_name: string;
+  relationship: string;
+  phone: string;
+}
+
+export interface EmployeeDependent {
+  id: string;
+  full_name: string;
+  relationship: string;
+  birth_date: string | null;
 }
 
 export interface ContractRecord {

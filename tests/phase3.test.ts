@@ -3,6 +3,37 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { calculateEmployeeMonthlyPayroll } from '../shared/mozambiquePayrollEngine.ts';
+import { employeeCreateSchema } from '../shared/hrSchemas.ts';
+
+test('Fase 3 — perfil completo de colaborador valida pagamento móvel e contactos', () => {
+  const base = {
+    employee_code: 'COL-001',
+    full_name: 'Ana Mussa',
+    id_doc_number: '123456789',
+    hire_date: '2026-01-01',
+    base_salary: 45000,
+  };
+  const valid = employeeCreateSchema.parse({
+    ...base,
+    phone: '841234567',
+    payment_method: 'mpesa',
+    mobile_money_number: '841234567',
+    emergency_contacts: [{ full_name: 'João Mussa', relationship: 'Pai', phone: '841234567' }],
+    dependents: [{ full_name: 'Maria Mussa', relationship: 'Filha', birth_date: '2015-01-01' }],
+  });
+  assert.equal(valid.payment_method, 'mpesa');
+  assert.equal(valid.emergency_contacts.length, 1);
+  assert.equal(valid.dependents.length, 1);
+
+  assert.throws(
+    () => employeeCreateSchema.parse({ ...base, payment_method: 'mpesa' }),
+    /Número móvel obrigatório/
+  );
+  assert.throws(
+    () => employeeCreateSchema.parse({ ...base, phone: '123' }),
+    /Telefone moçambicano/
+  );
+});
 
 function baseInput(overrides: Partial<Parameters<typeof calculateEmployeeMonthlyPayroll>[0]> = {}) {
   return {
