@@ -497,4 +497,85 @@ router.post('/exchange-verifier', async (req, res) => {
   }
 });
 
+router.post('/exchange-verifier', async (req, res) => {
+  const verifier = typeof req.body?.verifier === 'string' ? req.body.verifier.trim() : '';
+  if (!verifier || verifier.length > 1024) {
+    return res.status(400).json({ error: 'Verificador de sessão inválido.' });
+  }
+  const origin = resolveRequestOrigin(req);
+  const sessionUrl = getValidatedAuthTarget(`/get-session?neon_auth_session_verifier=${encodeURIComponent(verifier)}`);
+  if (!sessionUrl) {
+    return res.status(503).json({ error: 'Neon Auth não configurado.' });
+  }
+  try {
+    const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
+    const sessionResp = await fetch(sessionUrl, {
+      method: 'GET',
+      headers: {
+        Origin: origin,
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
+    });
+    const getSetCookie = (sessionResp.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+    const rawCookies = typeof getSetCookie === 'function' ? getSetCookie.call(sessionResp.headers) : [];
+    const fallbackCookie = sessionResp.headers.get('set-cookie');
+    const cookiePairs = (rawCookies.length > 0 ? rawCookies : fallbackCookie ? [fallbackCookie] : [])
+      .map((c) => c.split(';')[0].trim())
+      .filter(Boolean);
+    const mergedCookie = [cookieHeader, ...cookiePairs].filter(Boolean).join('; ');
+
+    const sessionData = (await sessionResp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!sessionResp.ok) {
+      const detail =
+        (typeof sessionData.message === 'string' && sessionData.message) ||
+        (typeof sessionData.error === 'string' && sessionData.error) ||
+        `HTTP ${sessionResp.status}`;
+      console.error('Neon Auth exchange-verifier falhou:', sessionResp.status, detail);
+      return res.status(401).json({
+        error: `Não foi possível concluir o início de sessão Google (${detail}). Tente novamente ou use e-mail e palavra-passe.`,
+      });
+    }
+
+    const sessionObj = (sessionData.session as Record<string, unknown> | undefined) ?? undefined;
+    const rawToken =
+      (typeof sessionObj?.token === 'string' && sessionObj.token) ||
+      (typeof sessionData.token === 'string' && sessionData.token) ||
+      null;
+
+    let jwt: string | null = rawToken && rawToken.split('.').length === 3 ? rawToken : null;
+
+    if (!jwt) {
+      const tokenUrl = getValidatedAuthTarget('/token');
+      if (tokenUrl) {
+        const tokenResp = await fetch(tokenUrl, {
+          method: 'GET',
+          headers: {
+            Origin: origin,
+            ...(mergedCookie ? { Cookie: mergedCookie } : {}),
+            ...(rawToken ? { Authorization: `Bearer ${rawToken}` } : {}),
+          },
+        });
+        const tokenData = (await tokenResp.json().catch(() => ({}))) as Record<string, unknown>;
+        if (typeof tokenData.token === 'string') {
+          jwt = tokenData.token;
+        }
+      }
+    }
+
+    if (!jwt) {
+      return res.status(502).json({
+        error: 'Neon Auth não devolveu um token JWT após o login Google. Verifique JWT/JWKS na Neon.',
+      });
+    }
+
+    return res.json({
+      token: jwt,
+      user: sessionData.user ?? null,
+    });
+  } catch (err) {
+    console.error('Erro ao trocar verificador Neon Auth:', err);
+    return res.status(502).json({ error: 'Falha ao validar retorno Google no Neon Auth.' });
+  }
+});
+
 export default router;
