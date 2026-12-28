@@ -191,7 +191,8 @@ export default function App() {
   const [searchResults, setSearchResults] = useState<Array<{ type: string; label: string; section: string }>>([]);
 
   const inviteToken = new URLSearchParams(window.location.search).get('convite');
-  const isPrivacyPolicyPage = window.location.pathname === '/politica-de-privacidade';
+  const isPrivacyPolicyPage =
+    window.location.pathname.replace(/\/+$/, '') === '/politica-de-privacidade';
 
   const checkEnvironment = useCallback(async () => {
     setEnvLoading(true);

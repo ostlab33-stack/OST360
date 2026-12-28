@@ -6,6 +6,7 @@ import { employeeCreateSchema } from '../shared/hrSchemas.ts';
 
 test('Modelo de colaboradores — rotas, abas, títulos e 2000 linhas', () => {
   const route = fs.readFileSync('server/routes/hr.ts', 'utf8');
+  const frontend = fs.readFileSync('src/components/PeopleView.tsx', 'utf8');
 
   assert.match(route, /router\.get\('\/hr\/employees\/import-template'/);
   assert.match(route, /router\.post\(\s*'\/hr\/employees\/import-preview'/);
@@ -18,6 +19,11 @@ test('Modelo de colaboradores — rotas, abas, títulos e 2000 linhas', () => {
   assert.match(route, /item\.name === 'Colaboradores'/);
   assert.match(route, /replace\(\/\\\*\/g, ''\)/);
   assert.match(route, /rowNumber <= headerRowNumber/);
+  assert.match(frontend, /Descarregar modelo Excel/);
+  assert.match(frontend, /\/api\/hr\/employees\/import-template/);
+  assert.match(frontend, /\/api\/hr\/employees\/import-preview/);
+  assert.match(frontend, /\/api\/hr\/employees\/import-commit/);
+  assert.match(frontend, /Confirmar importação/);
 });
 
 test('Importação de cinco colaboradores — dados válidos não geram erros', async () => {

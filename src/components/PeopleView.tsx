@@ -26,7 +26,7 @@ import {
 import { MOZAMBIQUE_PROVINCES } from '../../shared/constants.ts';
 import type { CalculationExplanation, SessionContext } from '../../shared/types.ts';
 import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
-import { apiRequest } from '../lib/api.ts';
+import { apiRequest, downloadProtectedFile } from '../lib/api.ts';
 import { HrLifecycleView } from './HrLifecycleView.tsx';
 import { CalculationModal, EmptyState, LoadingRows, SectionHeader, StateBanner } from './ui.tsx';
 
@@ -505,6 +505,12 @@ export function PeopleView({
     dependents: Array<{ id: string; full_name: string; relationship: string; birth_date: string | null }>;
   } | null>(null);
   const [docForm, setDocForm] = useState({ doc_type: 'bi' as EmployeeDocType, doc_number: '', issue_date: '', expiry_date: '', notes: '', file_id: '' });
+  const [employeeImportPreview, setEmployeeImportPreview] = useState<{
+    validRows: Array<{ rowNumber: number; data: Record<string, unknown> }>;
+    errors: Array<{ rowNumber: number; message: string }>;
+    ignoredExisting: Array<{ rowNumber: number; employee_code: string }>;
+  } | null>(null);
+  const [employeeImportLoading, setEmployeeImportLoading] = useState(false);
 
   // Contratos
   const [contracts, setContracts] = useState<ContractRecord[]>([]);
@@ -621,6 +627,60 @@ export function PeopleView({
       setLoading(false);
     }
   }, [loadEmployees, loadLookups, month]);
+
+  async function previewEmployeeImport(file: File) {
+    setEmployeeImportLoading(true);
+    setMessage(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const preview = await apiRequest<{
+        validRows: Array<{ rowNumber: number; data: Record<string, unknown> }>;
+        errors: Array<{ rowNumber: number; message: string }>;
+        ignoredExisting: Array<{ rowNumber: number; employee_code: string }>;
+      }>('/api/hr/employees/import-preview', {
+        method: 'POST',
+        body: formData,
+      });
+      setEmployeeImportPreview(preview);
+      setMessage({
+        tone: preview.errors.length > 0 ? 'warning' : 'success',
+        text: `${preview.validRows.length} linha(s) pronta(s), ${preview.errors.length} erro(s), ${preview.ignoredExisting.length} código(s) existente(s) ignorado(s).`,
+      });
+    } catch (err) {
+      setEmployeeImportPreview(null);
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao ler o ficheiro.' });
+    } finally {
+      setEmployeeImportLoading(false);
+    }
+  }
+
+  async function commitEmployeeImport() {
+    if (!employeeImportPreview || employeeImportPreview.validRows.length === 0) return;
+    setEmployeeImportLoading(true);
+    setMessage(null);
+    try {
+      const result = await apiRequest<{ inserted: number; skippedExisting: number }>(
+        '/api/hr/employees/import-commit',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            rows: employeeImportPreview.validRows.map((row) => row.data),
+          }),
+        }
+      );
+      setEmployeeImportPreview(null);
+      setMessage({
+        tone: 'success',
+        text: `${result.inserted} colaborador(es) importado(s). ${result.skippedExisting} código(s) existente(s) ignorado(s).`,
+      });
+      await loadTab('colaboradores');
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao importar colaboradores.' });
+    } finally {
+      setEmployeeImportLoading(false);
+    }
+  }
 
   useEffect(() => {
     void loadTab(activeTab);
@@ -841,6 +901,75 @@ export function PeopleView({
                   title={`${expiringDocs.length} documento(s) / autorização(ões) a expirar ou expirados`}
                   message={expiringDocs.map((d) => `${d.full_name} (${d.label}: ${formatDateMz(d.expiry_date)})`).join(' · ')}
                 />
+              )}
+
+              {perms?.can_create && (
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">Importar colaboradores</h3>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Descarregue o modelo, preencha a aba Colaboradores e carregue o ficheiro para rever antes de confirmar.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void downloadProtectedFile(
+                        '/api/hr/employees/import-template',
+                        'modelo-importacao-colaboradores.xlsx'
+                      ).catch((err) => setMessage({
+                        tone: 'error',
+                        text: err instanceof Error ? err.message : 'Erro ao descarregar o modelo.',
+                      }))}
+                      className="px-4 py-2 text-sm font-semibold text-brand-700 border border-brand-300 rounded-lg hover:bg-brand-50 min-h-[40px]"
+                    >
+                      Descarregar modelo Excel
+                    </button>
+                    <label className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 cursor-pointer min-h-[40px] inline-flex items-center">
+                      {employeeImportLoading ? 'A processar...' : 'Selecionar Excel ou CSV'}
+                      <input
+                        type="file"
+                        accept=".xlsx,.csv"
+                        disabled={employeeImportLoading}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void previewEmployeeImport(file);
+                          e.target.value = '';
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+
+                  {employeeImportPreview && (
+                    <div className="space-y-3 border-t border-slate-100 pt-4">
+                      <p className="text-xs text-slate-700">
+                        {employeeImportPreview.validRows.length} linha(s) válida(s) ·{' '}
+                        {employeeImportPreview.errors.length} erro(s) ·{' '}
+                        {employeeImportPreview.ignoredExisting.length} código(s) existente(s) ignorado(s).
+                      </p>
+                      {employeeImportPreview.errors.length > 0 && (
+                        <div className="max-h-40 overflow-y-auto rounded-lg border border-red-200 bg-red-50 p-3">
+                          {employeeImportPreview.errors.map((error, index) => (
+                            <p key={`${error.rowNumber}-${index}`} className="text-xs text-red-700">
+                              Linha {error.rowNumber}: {error.message}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                      {employeeImportPreview.validRows.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={employeeImportLoading || employeeImportPreview.errors.length > 0}
+                          onClick={() => void commitEmployeeImport()}
+                          className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 disabled:opacity-60 min-h-[40px]"
+                        >
+                          Confirmar importação
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
 
               {(perms?.can_create || perms?.can_edit) && (
