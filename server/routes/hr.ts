@@ -931,10 +931,29 @@ router.get('/hr/employees', requireTenant, requirePermission('pessoas', 'can_vie
               e.personal_email, e.alt_phone, e.professional_category,
               e.education_level, e.payment_method, e.mobile_money_number,
               e.photo_file_id,
+              current_contract.id AS active_contract_id,
+              current_contract.contract_type AS active_contract_type,
+              current_contract.start_date AS active_contract_start_date,
+              current_contract.end_date AS active_contract_end_date,
+              current_contract.contract_file_id AS active_contract_file_id,
+              current_contract.document_name AS active_contract_document_name,
               e.status, e.created_at
        FROM employees e
        LEFT JOIN departments d ON d.id = e.department_id
        LEFT JOIN job_titles jt ON jt.id = e.job_title_id
+       LEFT JOIN LATERAL (
+         SELECT c.id, c.contract_type, c.start_date::text AS start_date,
+                c.end_date::text AS end_date, c.contract_file_id,
+                f.original_name AS document_name
+         FROM employment_contracts c
+         LEFT JOIN company_files f
+           ON f.id = c.contract_file_id AND f.company_id = c.company_id
+         WHERE c.company_id = e.company_id
+           AND c.employee_id = e.id
+           AND c.status = 'active'
+         ORDER BY c.start_date DESC, c.created_at DESC
+         LIMIT 1
+       ) current_contract ON true
        WHERE ${scope.clause}
        ORDER BY e.full_name ASC`,
       scope.params

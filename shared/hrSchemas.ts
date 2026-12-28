@@ -393,6 +393,12 @@ export interface EmployeeRecord {
   manager_employee_id: string | null;
   membership_id: string | null;
   hire_date: string;
+  active_contract_id?: string | null;
+  active_contract_type?: ContractType | null;
+  active_contract_start_date?: string | null;
+  active_contract_end_date?: string | null;
+  active_contract_file_id?: string | null;
+  active_contract_document_name?: string | null;
   technical_level: TechnicalLevel;
   base_salary: string;
   bank_name: string | null;

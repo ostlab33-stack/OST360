@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Bell, Briefcase, Calculator, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, Eye, FilePlus2, FileText, Lock, Paperclip, Pencil, Plus, Search, Target, Upload, UserCheck, Users, UserX, X } from 'lucide-react';
+import { Bell, Briefcase, Calculator, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, Download, Eye, FileText, Lock, Pencil, Plus, Search, Target, Upload, UserCheck, Users, UserX, X } from 'lucide-react';
 import {
   ATTENDANCE_STATUSES,
   ATTENDANCE_STATUS_LABELS,
@@ -119,6 +119,7 @@ interface ContractEmployeeOption {
   id: string;
   employee_code: string;
   full_name: string;
+  hire_date: string;
   technical_level: TechnicalLevel;
   professional_category: string | null;
   base_salary: string;
@@ -267,6 +268,7 @@ function EmployeeFormFields({
   editing,
   onSubmit,
   onCancel,
+  saving,
 }: {
   form: EmployeeFormState;
   onChange: (next: EmployeeFormState) => void;
@@ -275,13 +277,14 @@ function EmployeeFormFields({
   editing: boolean;
   onSubmit: (event: FormEvent) => void;
   onCancel: () => void;
+  saving: boolean;
 }) {
   const inputClass = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px]';
   const set = <K extends keyof EmployeeFormState>(key: K, value: EmployeeFormState[K]) =>
     onChange({ ...form, [key]: value });
 
   return (
-    <form onSubmit={onSubmit} className="bg-white border border-slate-200 rounded-xl p-5 space-y-6">
+    <form noValidate onSubmit={onSubmit} className="bg-white border border-slate-200 rounded-xl p-5 space-y-6">
       <div className="flex items-center justify-between gap-3">
         <div>
           <p className="text-sm font-semibold text-slate-900">{editing ? 'Editar colaborador' : 'Registar novo colaborador'}</p>
@@ -536,9 +539,9 @@ function EmployeeFormFields({
       </section>
 
       <div className="flex justify-end gap-2">
-        <button type="button" onClick={onCancel} className="px-4 py-2 text-xs font-semibold border border-slate-300 rounded-lg">Cancelar</button>
-        <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">
-          {editing ? 'Guardar alterações' : 'Registar colaborador'}
+        <button type="button" disabled={saving} onClick={onCancel} className="px-4 py-2 text-xs font-semibold border border-slate-300 rounded-lg disabled:opacity-50">Cancelar</button>
+        <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 disabled:opacity-50 min-h-[40px]">
+          {saving ? 'A guardar…' : editing ? 'Guardar alterações' : 'Registar colaborador'}
         </button>
       </div>
     </form>
@@ -565,6 +568,8 @@ export function PeopleView({
   const [expiringDocs, setExpiringDocs] = useState<Array<{ employee_id: string; full_name: string; label: string; expiry_date: string; days_left: number }>>([]);
   const [empForm, setEmpForm] = useState<EmployeeFormState>({ ...EMPTY_EMPLOYEE_FORM });
   const [employeeFormOpen, setEmployeeFormOpen] = useState(false);
+  const [employeeFormError, setEmployeeFormError] = useState<string | null>(null);
+  const [employeeSaving, setEmployeeSaving] = useState(false);
   const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
   const [employeeFieldErrors, setEmployeeFieldErrors] = useState<Record<string, string>>({});
   const [lookups, setLookups] = useState<EmployeeLookups>({
@@ -612,16 +617,8 @@ export function PeopleView({
   const [contractDrawerOpen, setContractDrawerOpen] = useState(false);
   const [contractEditingId, setContractEditingId] = useState<string | null>(null);
   const [contractSaving, setContractSaving] = useState(false);
+  const [contractFormError, setContractFormError] = useState<string | null>(null);
   const [contractDocumentBusy, setContractDocumentBusy] = useState(false);
-  const [contractPhysicalOpen, setContractPhysicalOpen] = useState(false);
-  const [contractPhysicalSearch, setContractPhysicalSearch] = useState('');
-  const [contractPhysicalOptions, setContractPhysicalOptions] = useState<Array<{
-    id: string;
-    employee_name: string;
-    employee_code: string;
-    contract_type: ContractType;
-  }>>([]);
-  const [contractPhysicalTargetId, setContractPhysicalTargetId] = useState('');
   const [contractTerminationTarget, setContractTerminationTarget] = useState<ContractRecord | null>(null);
   const [contractTerminationForm, setContractTerminationForm] = useState({
     termination_date: maputoToday(),
@@ -629,7 +626,6 @@ export function PeopleView({
   });
   const [massImportOpen, setMassImportOpen] = useState(false);
   const [massSpreadsheet, setMassSpreadsheet] = useState<File | null>(null);
-  const [massArchive, setMassArchive] = useState<File | null>(null);
   const [massPreview, setMassPreview] = useState<ContractImportPreview | null>(null);
   const [massBusy, setMassBusy] = useState(false);
   const [contractForm, setContractForm] = useState({
@@ -747,15 +743,6 @@ export function PeopleView({
     setContractEmployees(results);
   }, []);
 
-  const loadContractPhysicalOptions = useCallback(async (search: string) => {
-    const query = new URLSearchParams();
-    if (search.trim()) query.set('search', search.trim());
-    const results = await apiRequest<typeof contractPhysicalOptions>(
-      `/api/hr/contracts/options${query.size ? `?${query.toString()}` : ''}`
-    );
-    setContractPhysicalOptions(results);
-  }, []);
-
   const loadTab = useCallback(async (tab: PeopleTab) => {
     setLoading(true);
     setMessage(null);
@@ -870,21 +857,12 @@ export function PeopleView({
     return () => window.clearTimeout(timer);
   }, [activeTab, contractDrawerOpen, contractEmployeeSearch, loadContractEmployees]);
 
-  useEffect(() => {
-    if (activeTab !== 'contratos' || !contractPhysicalOpen) return;
-    const timer = window.setTimeout(() => {
-      void loadContractPhysicalOptions(contractPhysicalSearch).catch((err) => {
-        setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao procurar contratos.' });
-      });
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [activeTab, contractPhysicalOpen, contractPhysicalSearch, loadContractPhysicalOptions]);
-
   function openContractForm(contract?: ContractRecord) {
     if (contract && !['sem_termo', 'prazo_certo', 'prazo_incerto'].includes(contract.contract_type)) {
       setMessage({ tone: 'error', text: 'Este registo pertence a uma modalidade antiga e não pode ser alterado neste formulário.' });
       return;
     }
+    setContractFormError(null);
     setContractEditingId(contract?.id ?? null);
     setContractForm(contract ? {
       employee_id: contract.employee_id,
@@ -924,7 +902,7 @@ export function PeopleView({
   async function saveContract(e: FormEvent) {
     e.preventDefault();
     setContractSaving(true);
-    setMessage(null);
+    setContractFormError(null);
     try {
       const payload = {
         ...contractForm,
@@ -946,10 +924,10 @@ export function PeopleView({
         }
       );
       setContractDrawerOpen(false);
-      setMessage({ tone: 'success', text: contractEditingId ? 'Contrato actualizado.' : 'Contrato criado.' });
       await loadTab('contratos');
+      setMessage({ tone: 'success', text: contractEditingId ? 'Contrato actualizado.' : 'Contrato criado.' });
     } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível gravar o contrato.' });
+      setContractFormError(err instanceof Error ? err.message : 'Não foi possível gravar o contrato.');
     } finally {
       setContractSaving(false);
     }
@@ -964,8 +942,8 @@ export function PeopleView({
       const formData = new FormData();
       formData.append('file', validatedFile);
       await apiRequest(`/api/hr/contracts/${contractId}/document`, { method: 'POST', body: formData });
+      await loadTab(activeTab);
       setMessage({ tone: 'success', text: 'Documento do contrato anexado.' });
-      await loadTab('contratos');
       return true;
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível anexar o documento.' });
@@ -976,8 +954,8 @@ export function PeopleView({
   }
 
   async function previewContractImport() {
-    if (!massSpreadsheet && !massArchive) {
-      setMessage({ tone: 'error', text: 'Seleccione o modelo Excel, um ZIP de documentos ou ambos.' });
+    if (!massSpreadsheet) {
+      setMessage({ tone: 'error', text: 'Seleccione o ficheiro Excel com os dados dos contratos.' });
       return;
     }
     setMassBusy(true);
@@ -985,8 +963,7 @@ export function PeopleView({
     setMessage(null);
     try {
       const formData = new FormData();
-      if (massSpreadsheet) formData.append('spreadsheet', massSpreadsheet);
-      if (massArchive) formData.append('archive', massArchive);
+      formData.append('spreadsheet', massSpreadsheet);
       const result = await apiRequest<ContractImportPreview>('/api/hr/contracts/import-preview', {
         method: 'POST',
         body: formData,
@@ -994,7 +971,7 @@ export function PeopleView({
       setMassPreview(result);
       setMessage({
         tone: result.errors.length ? 'warning' : 'success',
-        text: `${result.contractCount} contrato(s) e ${result.documentCount} documento(s) prontos para revisão.`,
+        text: `${result.contractCount} contrato(s) prontos para revisão.`,
       });
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível pré-visualizar os ficheiros.' });
@@ -1010,18 +987,16 @@ export function PeopleView({
     try {
       const formData = new FormData();
       if (massSpreadsheet) formData.append('spreadsheet', massSpreadsheet);
-      if (massArchive) formData.append('archive', massArchive);
       const result = await apiRequest<{ contractsCreated: number; documentsAttached: number }>(
         '/api/hr/contracts/import-commit',
         { method: 'POST', body: formData }
       );
       setMassImportOpen(false);
       setMassSpreadsheet(null);
-      setMassArchive(null);
       setMassPreview(null);
       setMessage({
         tone: 'success',
-        text: `${result.contractsCreated} contrato(s) e ${result.documentsAttached} documento(s) gravados.`,
+        text: `${result.contractsCreated} contrato(s) gravados.`,
       });
       await loadTab('contratos');
     } catch (err) {
@@ -1043,12 +1018,12 @@ export function PeopleView({
     }
   }
 
-  async function openContractDocument(contract: ContractRecord) {
-    if (!contract.contract_file_id) return;
+  async function openContractDocument(fileId: string | null | undefined, filename: string | null | undefined) {
+    if (!fileId) return;
     try {
       await downloadProtectedFile(
-        `/api/files/${contract.contract_file_id}`,
-        contract.document_name ?? `contrato-${contract.employee_code ?? contract.id}.pdf`
+        `/api/files/${fileId}`,
+        filename ?? 'documento-contrato.pdf'
       );
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível abrir o documento.' });
@@ -1065,6 +1040,7 @@ export function PeopleView({
     const errors: Record<string, string> = {};
     if (!empForm.employee_code.trim()) errors.employee_code = 'Código obrigatório.';
     if (empForm.full_name.trim().length < 2) errors.full_name = 'Nome completo obrigatório.';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(empForm.hire_date)) errors.hire_date = 'Data de admissão obrigatória.';
     if (empForm.nuit && !/^\d{9}$/.test(empForm.nuit)) errors.nuit = 'O NUIT deve ter 9 dígitos.';
     if (empForm.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(empForm.email)) errors.email = 'E-mail inválido.';
     if (empForm.personal_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(empForm.personal_email)) errors.personal_email = 'E-mail inválido.';
@@ -1080,8 +1056,11 @@ export function PeopleView({
     if (empForm.is_foreign && empForm.work_permit_expiry && empForm.work_permit_expiry <= empForm.hire_date) {
       errors.work_permit_expiry = 'A validade deve ser posterior à admissão.';
     }
-    if (!editingEmployeeId && !empForm.id_doc_number.trim()) errors.id_doc_number = 'Número do documento obrigatório.';
-    if (!editingEmployeeId && !empForm.base_salary) errors.base_salary = 'Salário base obrigatório.';
+    if (!editingEmployeeId && empForm.id_doc_number.trim().length < 4) errors.id_doc_number = 'Indique um número de documento válido.';
+    const salary = Number(empForm.base_salary);
+    if (!empForm.base_salary.trim() || !Number.isFinite(salary) || salary < 0) {
+      errors.base_salary = 'Indique um salário base válido.';
+    }
     return errors;
   }
 
@@ -1090,10 +1069,12 @@ export function PeopleView({
     const errors = validateEmployeeForm();
     setEmployeeFieldErrors(errors);
     if (Object.keys(errors).length > 0) {
-      setMessage({ tone: 'error', text: 'Corrija os campos assinalados.' });
+      setEmployeeFormError('Corrija os campos assinalados antes de guardar.');
       return;
     }
 
+    setEmployeeSaving(true);
+    setEmployeeFormError(null);
     try {
       const payload = {
         ...empForm,
@@ -1145,10 +1126,12 @@ export function PeopleView({
       setEditingEmployeeId(null);
       setEmployeeFieldErrors({});
       setEmployeeFormOpen(false);
-      setMessage({ tone: 'success', text: editingEmployeeId ? 'Colaborador actualizado.' : 'Colaborador registado com dados cifrados.' });
-      void loadTab('colaboradores');
+      await loadTab('colaboradores');
+      setMessage({ tone: 'success', text: editingEmployeeId ? 'Colaborador actualizado.' : 'Colaborador registado.' });
     } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao guardar colaborador.' });
+      setEmployeeFormError(err instanceof Error ? err.message : 'Erro ao guardar colaborador.');
+    } finally {
+      setEmployeeSaving(false);
     }
   }
 
@@ -1159,6 +1142,7 @@ export function PeopleView({
     setEmployeeFormOpen(true);
     setSelectedEmpId(null);
     setEmployeeFieldErrors({});
+    setEmployeeFormError(null);
     setEmpForm({
       ...EMPTY_EMPLOYEE_FORM,
       employee_code: detail.employee.employee_code,
@@ -1313,6 +1297,7 @@ export function PeopleView({
                       setEditingEmployeeId(null);
                       setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
                       setEmployeeFieldErrors({});
+                      setEmployeeFormError(null);
                       setEmployeeFormOpen(true);
                     }}
                     className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-brand-700 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-800"
@@ -1511,11 +1496,12 @@ export function PeopleView({
                 <div
                   className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/40 p-2 sm:p-4"
                   onMouseDown={(event) => {
-                    if (event.target === event.currentTarget) {
+                    if (event.target === event.currentTarget && !employeeSaving) {
                       setEmployeeFormOpen(false);
                       setEditingEmployeeId(null);
                       setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
                       setEmployeeFieldErrors({});
+                      setEmployeeFormError(null);
                     }
                   }}
                 >
@@ -1527,31 +1513,39 @@ export function PeopleView({
                       </div>
                       <button
                         type="button"
+                        disabled={employeeSaving}
                         aria-label="Fechar formulário"
                         onClick={() => {
                           setEmployeeFormOpen(false);
                           setEditingEmployeeId(null);
                           setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
                           setEmployeeFieldErrors({});
+                          setEmployeeFormError(null);
                         }}
-                        className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+                        className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"
                       >
                         <X className="h-5 w-5" />
                       </button>
                     </header>
                     <div className="overflow-y-auto p-4 sm:p-5">
+                      {employeeFormError && <div className="mb-4"><StateBanner tone="error" message={employeeFormError} /></div>}
                       <EmployeeFormFields
                         form={empForm}
-                        onChange={setEmpForm}
+                        onChange={(next) => {
+                          setEmpForm(next);
+                          setEmployeeFormError(null);
+                        }}
                         lookups={lookups}
                         errors={employeeFieldErrors}
                         editing={Boolean(editingEmployeeId)}
                         onSubmit={handleSaveEmployee}
+                        saving={employeeSaving}
                         onCancel={() => {
                           setEmployeeFormOpen(false);
                           setEditingEmployeeId(null);
                           setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
                           setEmployeeFieldErrors({});
+                          setEmployeeFormError(null);
                         }}
                       />
                     </div>
@@ -1573,10 +1567,22 @@ export function PeopleView({
                         <th className="px-4 py-2.5 text-right">Dep.</th>
                         <th className="px-4 py-2.5 text-right">Salário base</th>
                         <th className="px-4 py-2.5 text-right">Ficha</th>
+                        <th className="px-4 py-2.5">Contrato</th>
+                        <th className="px-4 py-2.5">Ficheiro do contrato</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {employees.map((e) => (
+                      {employees.map((e) => {
+                        const endDate = e.active_contract_end_date?.slice(0, 10) ?? null;
+                        const daysToEnd = endDate ? daysBetween(employeeDashboardToday, endDate) : null;
+                        const contractStatus = !e.active_contract_id
+                          ? 'Sem contrato'
+                          : daysToEnd !== null && daysToEnd < 0
+                            ? 'Vencido'
+                            : daysToEnd !== null && daysToEnd <= 30
+                              ? 'A terminar'
+                              : 'Activo';
+                        return (
                         <tr key={e.id} className="hover:bg-slate-50">
                           <td className="px-4 py-2.5 font-mono">{e.employee_code}</td>
                           <td className="px-4 py-2.5 font-medium text-slate-900">
@@ -1592,8 +1598,52 @@ export function PeopleView({
                             )}
                             <button type="button" onClick={() => void openEmployeeDetail(e.id)} className="text-brand-700 font-medium hover:underline">Ficha / Docs</button>
                           </td>
+                          <td className="px-4 py-2.5">
+                            {e.active_contract_id ? (
+                              <>
+                                <span className="block font-medium text-slate-800">
+                                  {(e.active_contract_type && CONTRACT_TYPE_LABELS[e.active_contract_type]) || 'Contrato activo'}
+                                </span>
+                                <span className={contractStatus === 'Vencido' ? 'text-rose-700' : contractStatus === 'A terminar' ? 'text-amber-700' : 'text-slate-500'}>
+                                  {endDate ? `${contractStatus} · ${formatDateMz(endDate)}` : `${contractStatus} · sem data de fim`}
+                                </span>
+                              </>
+                            ) : <span className="text-slate-500">Sem contrato activo</span>}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {e.active_contract_id ? (
+                              <div className="flex items-center gap-3">
+                                {e.active_contract_file_id ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void openContractDocument(e.active_contract_file_id, e.active_contract_document_name)}
+                                    className="inline-flex items-center gap-1 font-medium text-brand-700 hover:underline"
+                                  >
+                                    <Eye className="h-3.5 w-3.5" /> Ver
+                                  </button>
+                                ) : <span className="text-slate-500">Em falta</span>}
+                                {perms?.can_edit && (
+                                  <label className={`cursor-pointer font-medium text-slate-700 hover:underline ${contractDocumentBusy ? 'pointer-events-none opacity-50' : ''}`}>
+                                    {e.active_contract_file_id ? 'Substituir' : 'Anexar'}
+                                    <input
+                                      type="file"
+                                      accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                                      className="sr-only"
+                                      disabled={contractDocumentBusy}
+                                      onChange={(event) => {
+                                        const file = event.currentTarget.files?.[0] ?? null;
+                                        event.currentTarget.value = '';
+                                        if (e.active_contract_id) void uploadContractDocument(e.active_contract_id, file);
+                                      }}
+                                    />
+                                  </label>
+                                )}
+                              </div>
+                            ) : <span className="text-slate-400">—</span>}
+                          </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1749,6 +1799,16 @@ export function PeopleView({
               <SectionHeader title="Contratos" subtitle="Registe contratos, acompanhe prazos e trate os alertas da sua equipa." />
 
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void downloadProtectedFile('/api/hr/contracts/export', 'contratos-ost-business360.xlsx').catch((err) => setMessage({
+                    tone: 'error',
+                    text: err instanceof Error ? err.message : 'Não foi possível exportar os contratos.',
+                  }))}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-4 w-4" /> Exportar Excel
+                </button>
                 {perms?.can_create && (
                   <>
                     <button type="button" onClick={() => openContractForm()} className="inline-flex items-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-800">
@@ -1759,9 +1819,6 @@ export function PeopleView({
                     </button>
                   </>
                 )}
-                {perms?.can_edit && <button type="button" onClick={() => { setContractPhysicalOpen(true); setContractPhysicalSearch(''); setContractPhysicalTargetId(''); }} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-                  <Paperclip className="h-4 w-4" /> Carregar contrato físico
-                </button>}
                 <button type="button" onClick={() => setContractAlertsOpen((open) => !open)} className="relative ml-auto inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700">
                   <Bell className="h-4 w-4" /> Alertas
                   {contractAlertsCount > 0 && (
@@ -1844,10 +1901,7 @@ export function PeopleView({
                             <td className="px-4 py-3 font-mono">{formatMaputoDate(String(contract.start_date).slice(0, 10))}</td>
                             <td className="px-4 py-3 font-mono">{contract.end_date ? formatMaputoDate(String(contract.end_date).slice(0, 10)) : 'Sem termo'}</td>
                             <td className="px-4 py-3"><span className={`inline-flex rounded-full px-2 py-1 font-medium ${statusText === 'Vencido' || statusText === 'Cessado' ? 'bg-rose-50 text-rose-700' : statusText.includes('terminar') || statusText.includes('probatório') ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>{statusText}</span></td>
-                            <td className="px-4 py-3">
-                              {contract.contract_file_id ? <button type="button" onClick={() => void openContractDocument(contract)} className="inline-flex items-center gap-1 font-medium text-brand-700 hover:underline"><Eye className="h-3.5 w-3.5" /> Ver</button> : <span className="text-slate-500">Em falta</span>}
-                              {perms?.can_edit && <label className="ml-3 cursor-pointer font-medium text-slate-700 hover:underline">{contract.contract_file_id ? 'Substituir' : 'Anexar'}<input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" className="sr-only" disabled={contractDocumentBusy} onChange={(event) => { const file = event.currentTarget.files?.[0] ?? null; event.currentTarget.value = ''; void uploadContractDocument(contract.id, file); }} /></label>}
-                            </td>
+                            <td className="px-4 py-3">{contract.contract_file_id ? <span className="text-emerald-700">Com ficheiro</span> : <span className="text-slate-500">Em falta</span>}</td>
                             <td className="px-4 py-3 text-right">
                               {perms?.can_edit && managedType && <button type="button" title="Editar contrato" onClick={() => openContractForm(contract)} className="mr-2 rounded p-1.5 text-slate-600 hover:bg-slate-100"><Pencil className="h-4 w-4" /></button>}
                               {perms?.can_edit && contract.status === 'active' && contract.contract_type === 'prazo_certo' && <button type="button" onClick={() => { setAmendContractId(contract.id); setAmendForm({ ...amendForm, amendment_type: 'renovacao', effective_date: maputoToday(), new_end_date: '', new_base_salary: '', summary: '' }); }} className="mr-2 text-brand-700 hover:underline">Renovar</button>}
@@ -1920,17 +1974,26 @@ export function PeopleView({
               )}
 
               {contractDrawerOpen && (
-                <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/40" onMouseDown={(event) => { if (event.target === event.currentTarget) setContractDrawerOpen(false); }}>
+                <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/40" onMouseDown={(event) => { if (event.target === event.currentTarget && !contractSaving) setContractDrawerOpen(false); }}>
                   <form onSubmit={(event) => void saveContract(event)} className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl">
                     <header className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
                       <div><h2 className="text-lg font-semibold text-slate-900">{contractEditingId ? 'Editar contrato' : 'Novo contrato'}</h2><p className="mt-1 text-xs text-slate-500">Os dados são validados antes de serem guardados.</p></div>
-                      <button type="button" onClick={() => setContractDrawerOpen(false)} aria-label="Fechar" className="rounded p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+                      <button type="button" disabled={contractSaving} onClick={() => setContractDrawerOpen(false)} aria-label="Fechar" className="rounded p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"><X className="h-5 w-5" /></button>
                     </header>
                     <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                      {contractFormError && <StateBanner tone="error" message={contractFormError} />}
                       {!contractEditingId && <div>
                         <label className="mb-1 block text-xs font-semibold text-slate-700">Colaborador *</label>
-                        <div className="relative"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><input value={contractEmployeeSearch} onChange={(event) => { setContractEmployeeSearch(event.target.value); setContractForm({ ...contractForm, employee_id: '' }); }} placeholder="Pesquisar nome ou código" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" /></div>
-                        <select required value={contractForm.employee_id} onChange={(event) => setContractForm({ ...contractForm, employee_id: event.target.value })} className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                        <div className="relative"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><input value={contractEmployeeSearch} onChange={(event) => { setContractEmployeeSearch(event.target.value); setContractForm({ ...contractForm, employee_id: '', base_salary: '', start_date: maputoToday() }); }} placeholder="Pesquisar nome ou código" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" /></div>
+                        <select required value={contractForm.employee_id} onChange={(event) => {
+                          const employee = contractEmployees.find((item) => item.id === event.target.value);
+                          setContractForm({
+                            ...contractForm,
+                            employee_id: event.target.value,
+                            base_salary: employee?.base_salary ?? '',
+                            start_date: employee?.hire_date || maputoToday(),
+                          });
+                        }} className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
                           <option value="">Escolher colaborador</option>
                           {contractEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name} · {employee.employee_code}</option>)}
                         </select>
@@ -2022,25 +2085,10 @@ export function PeopleView({
                       </label>
                     </div>
                     <footer className="flex justify-end gap-2 border-t border-slate-200 p-4">
-                      <button type="button" onClick={() => setContractDrawerOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium">Cancelar</button>
+                      <button type="button" disabled={contractSaving} onClick={() => setContractDrawerOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-50">Cancelar</button>
                       <button type="submit" disabled={contractSaving} className="rounded-lg bg-brand-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{contractSaving ? 'A guardar…' : 'Guardar contrato'}</button>
                     </footer>
                   </form>
-                </div>
-              )}
-
-              {contractPhysicalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-3" onMouseDown={(event) => { if (event.target === event.currentTarget) setContractPhysicalOpen(false); }}>
-                  <div className="w-full max-w-lg rounded-xl bg-white p-5 shadow-2xl">
-                    <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold">Carregar contrato físico</h2><button type="button" onClick={() => setContractPhysicalOpen(false)} aria-label="Fechar"><X className="h-5 w-5" /></button></div>
-                    <label className="block text-xs font-semibold text-slate-700">Pesquisar contrato<input value={contractPhysicalSearch} onChange={(event) => setContractPhysicalSearch(event.target.value)} placeholder="Nome ou código do colaborador" className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label>
-                    <select value={contractPhysicalTargetId} onChange={(event) => setContractPhysicalTargetId(event.target.value)} className="mt-3 w-full rounded border border-slate-300 px-3 py-2 text-sm"><option value="">Escolher contrato</option>{contractPhysicalOptions.map((contract) => <option key={contract.id} value={contract.id}>{contract.employee_name} · {contract.employee_code} · {CONTRACT_TYPE_LABELS[contract.contract_type]}</option>)}</select>
-                    <label className={`mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 p-4 text-sm font-medium ${!contractPhysicalTargetId || contractDocumentBusy ? 'pointer-events-none opacity-50' : 'text-brand-700 hover:bg-slate-50'}`}>
-                      <Upload className="h-4 w-4" /> Escolher PDF, JPG ou PNG (máximo 1 MB)
-                      <input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" className="sr-only" disabled={!contractPhysicalTargetId || contractDocumentBusy} onChange={(event) => { const file = event.currentTarget.files?.[0] ?? null; event.currentTarget.value = ''; void uploadContractDocument(contractPhysicalTargetId, file).then((success) => { if (success) setContractPhysicalOpen(false); }); }} />
-                    </label>
-                    <p className="mt-2 text-xs text-slate-500">O documento é guardado de forma privada e só fica acessível a utilizadores autorizados da empresa.</p>
-                  </div>
                 </div>
               )}
 
@@ -2055,15 +2103,10 @@ export function PeopleView({
                         setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível descarregar o modelo.' });
                       }
                     }} className="mb-4 text-sm font-semibold text-brand-700 hover:underline">Descarregar modelo Excel</button>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <label className="rounded-lg border border-slate-200 p-3 text-xs font-semibold">Ficheiro de contratos (Excel)
-                        <input type="file" accept=".xlsx,.xls" onChange={(event) => { setMassSpreadsheet(event.currentTarget.files?.[0] ?? null); setMassPreview(null); }} className="mt-2 block w-full text-xs font-normal" />
-                      </label>
-                      <label className="rounded-lg border border-slate-200 p-3 text-xs font-semibold">Documentos associados (ZIP)
-                        <input type="file" accept=".zip,application/zip" onChange={(event) => { setMassArchive(event.currentTarget.files?.[0] ?? null); setMassPreview(null); }} className="mt-2 block w-full text-xs font-normal" />
-                      </label>
-                    </div>
-                    <p className="mt-2 text-xs text-slate-500">Os nomes dos documentos no ZIP devem incluir o número de colaborador.</p>
+                    <label className="block rounded-lg border border-slate-200 p-3 text-xs font-semibold">Ficheiro de contratos (Excel)
+                      <input type="file" accept=".xlsx,.xls" onChange={(event) => { setMassSpreadsheet(event.currentTarget.files?.[0] ?? null); setMassPreview(null); }} className="mt-2 block w-full text-xs font-normal" />
+                    </label>
+                    <p className="mt-2 text-xs text-slate-500">Se a data de início ou o salário estiverem vazios, serão usados os dados do colaborador. Os documentos são anexados na linha de cada colaborador.</p>
                     <div className="mt-4 flex flex-wrap justify-end gap-2">
                       <button type="button" disabled={massBusy} onClick={() => void previewContractImport()} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold disabled:opacity-50">{massBusy ? 'A verificar…' : 'Pré-visualizar'}</button>
                       <button type="button" disabled={massBusy || !massPreview || massPreview.errors.length > 0} onClick={() => void commitContractImport()} className="rounded-lg bg-brand-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{massBusy ? 'A gravar…' : 'Confirmar importação'}</button>

@@ -55,11 +55,11 @@ const uploadErrorHandler = (error: unknown, _req: Request, res: Response, next: 
 const contractImportColumns = [
   { key: 'employee_code', label: 'Código do colaborador*' },
   { key: 'contract_type', label: 'Tipo de contrato*' },
-  { key: 'start_date', label: 'Data de início*' },
+  { key: 'start_date', label: 'Data de início (vazio usa admissão)' },
   { key: 'end_date', label: 'Data de fim' },
   { key: 'justification', label: 'Justificação' },
   { key: 'work_location', label: 'Local de trabalho' },
-  { key: 'base_salary', label: 'Salário base*' },
+  { key: 'base_salary', label: 'Salário base (vazio usa o do colaborador)' },
   { key: 'salary_periodicity', label: 'Periodicidade salarial' },
   { key: 'weekly_hours', label: 'Horas semanais*' },
   { key: 'probation_in_writing', label: 'Período probatório' },
@@ -84,6 +84,7 @@ interface TenantEmployee {
   status: string;
   technical_level: TechnicalLevel;
   professional_category: string | null;
+  hire_date: string;
   base_salary: string;
 }
 
@@ -548,17 +549,18 @@ async function readContractArchive(buffer: Buffer): Promise<{
   });
 }
 
-function contractDataFromImport(values: Record<string, unknown>, employeeId: string): unknown {
+function contractDataFromImport(values: Record<string, unknown>, employee: TenantEmployee): unknown {
   const periodicity = normalizeText(values.salary_periodicity) || 'mensal';
   const probationEnabled = importBoolean(values.probation_in_writing);
+  const salary = importNumber(values.base_salary);
   return {
-    employee_id: employeeId,
+    employee_id: employee.id,
     contract_type: importContractType(values.contract_type),
-    start_date: importDate(values.start_date),
+    start_date: importDate(values.start_date) || employee.hire_date,
     end_date: importDate(values.end_date),
     justification: String(values.justification ?? '').trim() || null,
     work_location: String(values.work_location ?? '').trim() || null,
-    base_salary: importNumber(values.base_salary),
+    base_salary: Number.isFinite(salary) ? salary : Number(employee.base_salary),
     salary_periodicity: periodicity,
     weekly_hours: importNumber(values.weekly_hours),
     probation_in_writing: probationEnabled,
@@ -603,7 +605,7 @@ async function prepareBulkImport(
     async (client) => {
       const [employeesRes, contractsRes, companyRules] = await Promise.all([
         client.query(
-          `SELECT id, employee_code, full_name, status, technical_level, professional_category, base_salary
+          `SELECT id, employee_code, full_name, status, technical_level, professional_category, hire_date::text, base_salary
            FROM employees
            WHERE company_id = $1 AND upper(employee_code) = ANY($2::text[])`,
           [tenant.companyId, [...codes]]
@@ -653,7 +655,7 @@ async function prepareBulkImport(
       errors.push({ rowNumber: item.rowNumber, message: `${employee.full_name} já tem um contrato activo. Edite-o ou registe uma renovação.` });
       continue;
     }
-    const parsed = contractCreateSchema.safeParse(contractDataFromImport(item.values, employee.id));
+    const parsed = contractCreateSchema.safeParse(contractDataFromImport(item.values, employee));
     if (!parsed.success) {
       errors.push({ rowNumber: item.rowNumber, message: parsed.error.issues[0]?.message ?? 'Dados do contrato inválidos.' });
       continue;
@@ -744,6 +746,90 @@ router.get('/hr/contracts/import-template', requireTenant, requirePermission('pe
   const buffer = await workbook.xlsx.writeBuffer();
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', 'attachment; filename="modelo-importacao-contratos.xlsx"');
+  return res.send(Buffer.from(buffer));
+});
+
+router.get('/hr/contracts/export', requireTenant, requirePermission('pessoas', 'can_view'), async (req: AuthenticatedRequest, res) => {
+  const tenant = req.tenant!;
+  const params: unknown[] = [tenant.companyId];
+  const scope = addTenantScope(tenant, params, 'e');
+  const rows = await withTenantTransaction(
+    { companyId: tenant.companyId, membershipId: tenant.membershipId },
+    async (client) => (await client.query(
+      `SELECT e.employee_code, e.full_name, c.category_snapshot, c.contract_type,
+              c.start_date::text AS start_date, c.end_date::text AS end_date,
+              c.status, c.base_salary, c.salary_periodicity, c.weekly_hours,
+              c.probation_duration_value, c.probation_duration_unit,
+              c.justification, c.work_location, c.probation_in_writing,
+              c.probation_end_date::text AS probation_end_date,
+              f.original_name AS document_name, c.notes
+       FROM employment_contracts c
+       JOIN employees e ON e.id = c.employee_id AND e.company_id = c.company_id
+       LEFT JOIN company_files f
+         ON f.id = c.contract_file_id AND f.company_id = c.company_id
+       WHERE c.company_id = $1${scope ? ` AND ${scope}` : ''}
+       ORDER BY e.full_name, c.start_date DESC`,
+      params
+    )).rows
+  );
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'OST Business360';
+  const sheet = workbook.addWorksheet('Contratos', { views: [{ state: 'frozen', ySplit: 1, showGridLines: false }] });
+  sheet.columns = [
+    { header: contractImportColumns[0].label, key: 'employee_code', width: 22 },
+    { header: contractImportColumns[1].label, key: 'contract_type', width: 22 },
+    { header: contractImportColumns[2].label, key: 'start_date', width: 22 },
+    { header: contractImportColumns[3].label, key: 'end_date', width: 16 },
+    { header: contractImportColumns[4].label, key: 'justification', width: 36 },
+    { header: contractImportColumns[5].label, key: 'work_location', width: 26 },
+    { header: contractImportColumns[6].label, key: 'base_salary', width: 18 },
+    { header: contractImportColumns[7].label, key: 'salary_periodicity', width: 18 },
+    { header: contractImportColumns[8].label, key: 'weekly_hours', width: 18 },
+    { header: contractImportColumns[9].label, key: 'probation_in_writing', width: 24 },
+    { header: contractImportColumns[10].label, key: 'probation_duration_value', width: 20 },
+    { header: contractImportColumns[11].label, key: 'probation_duration_unit', width: 20 },
+    { header: contractImportColumns[12].label, key: 'notes', width: 36 },
+    { header: 'Colaborador', key: 'full_name', width: 30 },
+    { header: 'Categoria', key: 'category_snapshot', width: 24 },
+    { header: 'Estado', key: 'status', width: 16 },
+    { header: 'Fim do período probatório', key: 'probation_end_date', width: 22 },
+    { header: 'Ficheiro do contrato', key: 'document_name', width: 30 },
+  ];
+  sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F5C4D' } };
+  const toExcelDate = (value: string | null) => {
+    if (!value) return null;
+    const [year, month, day] = value.slice(0, 10).split('-').map(Number);
+    return new Date(Date.UTC(year, month - 1, day));
+  };
+  for (const row of rows) {
+    sheet.addRow({
+      ...row,
+      contract_type: row.contract_type === 'sem_termo'
+        ? 'Sem termo'
+        : row.contract_type === 'prazo_certo'
+          ? 'Prazo certo'
+          : row.contract_type === 'prazo_incerto'
+            ? 'Prazo incerto'
+            : row.contract_type,
+      start_date: toExcelDate(row.start_date),
+      end_date: toExcelDate(row.end_date),
+      base_salary: Number(row.base_salary),
+      weekly_hours: Number(row.weekly_hours),
+      status: ({ active: 'Activo', expired: 'Terminado', terminated: 'Cessado', renewed: 'Renovado' } as Record<string, string>)[row.status] ?? row.status,
+      probation_in_writing: row.probation_in_writing ? 'Sim' : 'Não',
+      probation_end_date: toExcelDate(row.probation_end_date),
+    });
+  }
+  for (const column of [3, 4, 17]) {
+    sheet.getColumn(column).numFmt = 'dd/mm/yyyy';
+  }
+  sheet.getColumn(7).numFmt = '#,##0.00';
+  sheet.getColumn(9).numFmt = '0.0';
+  if (rows.length > 0) sheet.autoFilter = { from: 'A1', to: `R${rows.length + 1}` };
+  const buffer = await workbook.xlsx.writeBuffer();
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="contratos.xlsx"');
   return res.send(Buffer.from(buffer));
 });
 
@@ -1029,8 +1115,8 @@ router.get('/hr/contracts/employees', requireTenant, requirePermission('pessoas'
   const data = await withTenantTransaction(
     { companyId: tenant.companyId, membershipId: tenant.membershipId },
     async (client) => (await client.query(
-      `SELECT e.id, e.employee_code, e.full_name, e.technical_level,
-              e.professional_category, e.base_salary
+      `SELECT e.id, e.employee_code, e.full_name, e.hire_date::text AS hire_date,
+              e.technical_level, e.professional_category, e.base_salary
        FROM employees e
        WHERE ${conditions.join(' AND ')}
        ORDER BY e.full_name ASC
