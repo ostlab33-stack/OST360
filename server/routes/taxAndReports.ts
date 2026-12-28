@@ -3,6 +3,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import ExcelJS from 'exceljs';
 import QRCode from 'qrcode';
+import { z } from 'zod';
 import {
   ALLOWED_TEMPLATE_VARIABLES,
   REPORT_CATEGORIES,
@@ -40,6 +41,10 @@ const router = Router();
 const uploadDoc = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
+});
+
+const confirmCalendarRuleSchema = z.object({
+  legalReference: z.string().trim().min(3, 'Informe a referência legal.').max(500),
 });
 
 const ALLOWED_ATTACHMENT_MIMES = new Set([
@@ -518,6 +523,106 @@ async function computeObligationFromDb(
 // M13. IMPOSTOS
 // =========================================================================
 
+router.post('/taxes/calendar-rules/:id/confirm', requireTenant, async (req: AuthenticatedRequest, res) => {
+  const t = req.tenant!;
+  if (t.role !== 'admin' && t.role !== 'contabilista') {
+    return res.status(403).json({ error: 'Apenas Administrador ou Contabilista pode confirmar prazos fiscais.' });
+  }
+
+  const id = String(req.params.id);
+  if (!/^[0-9a-f-]{36}$/i.test(id)) {
+    return res.status(400).json({ error: 'Identificador inválido.' });
+  }
+
+  const parsed = confirmCalendarRuleSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Referência legal inválida.' });
+  }
+
+  try {
+    const confirmed = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const sourceRes = await client.query(
+        `SELECT * FROM legal_calendar_rules
+         WHERE id = $1 AND (company_id IS NULL OR company_id = $2)
+         FOR UPDATE`,
+        [id, t.companyId]
+      );
+      const source = sourceRes.rows[0];
+      if (!source) throw Object.assign(new Error('Prazo fiscal não encontrado.'), { status: 404 });
+      if (source.tax_type !== 'IRPC') {
+        throw Object.assign(new Error('A confirmação está disponível apenas para prazos IRPC.'), { status: 400 });
+      }
+
+      const existingRes = await client.query(
+        `SELECT * FROM legal_calendar_rules
+         WHERE company_id = $1
+           AND tax_type = $2
+           AND obligation_name = $3
+         FOR UPDATE`,
+        [t.companyId, source.tax_type, source.obligation_name]
+      );
+
+      let result;
+      if (existingRes.rowCount) {
+        result = await client.query(
+          `UPDATE legal_calendar_rules
+           SET verification_status = 'confirmado',
+               legal_reference = $2,
+               confirmed_by_membership_id = $3,
+               confirmed_at = now()
+           WHERE id = $1
+           RETURNING *`,
+          [existingRes.rows[0].id, parsed.data.legalReference, t.membershipId]
+        );
+      } else {
+        result = await client.query(
+          `INSERT INTO legal_calendar_rules (
+             rule_set_id, company_id, tax_type, obligation_name, applies_to_regime,
+             frequency, due_rule, verification_status, legal_reference,
+             confirmed_by_membership_id, confirmed_at
+           )
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'confirmado',$8,$9,now())
+           RETURNING *`,
+          [
+            source.rule_set_id,
+            t.companyId,
+            source.tax_type,
+            source.obligation_name,
+            source.applies_to_regime,
+            source.frequency,
+            source.due_rule,
+            parsed.data.legalReference,
+            t.membershipId,
+          ]
+        );
+      }
+
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'tax_calendar.confirm',
+        entityType: 'legal_calendar_rules',
+        entityId: result.rows[0].id,
+        before: source,
+        after: result.rows[0],
+        reason: parsed.data.legalReference,
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+
+      return result.rows[0];
+    });
+
+    return res.json(confirmed);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 500).json({
+      error: e.status ? e.message : 'Não foi possível confirmar o prazo fiscal.',
+    });
+  }
+});
+
 router.get('/taxes/overview', requireTenant, requirePermission('impostos', 'can_view'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
   const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
@@ -543,10 +648,14 @@ router.get('/taxes/overview', requireTenant, requirePermission('impostos', 'can_
         [applicableTaxTypes]
       ),
       client.query(
-        `SELECT tax_type, obligation_name, frequency, due_rule, verification_status
-         FROM legal_calendar_rules
-         WHERE applies_to_regime = 'todos' OR applies_to_regime = $1
-         ORDER BY tax_type ASC, obligation_name ASC`,
+        `SELECT DISTINCT ON (r.tax_type, r.obligation_name)
+                r.id, r.tax_type, r.obligation_name, r.frequency, r.due_rule,
+                r.verification_status, r.legal_reference, r.confirmed_at,
+                m.full_name AS confirmed_by_name
+         FROM legal_calendar_rules r
+         LEFT JOIN company_memberships m ON m.id = r.confirmed_by_membership_id
+         WHERE r.applies_to_regime = 'todos' OR r.applies_to_regime = $1
+         ORDER BY r.tax_type ASC, r.obligation_name ASC, r.company_id NULLS LAST`,
         [company.tax_regime]
       ),
       client.query(
