@@ -134,6 +134,52 @@ export interface LeaveBalanceCalculation {
   explanation: CalculationExplanation;
 }
 
+export function countLeaveBusinessDays(
+  startDateIso: string,
+  endDateIso: string,
+  holidayDates: readonly string[] = []
+): number {
+  const toTimestamp = (value: string): number => {
+    const isoDate = value.slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return Number.NaN;
+    const [year, month, day] = isoDate.split('-').map(Number);
+    const timestamp = Date.UTC(year, month - 1, day);
+    return new Date(timestamp).toISOString().slice(0, 10) === isoDate ? timestamp : Number.NaN;
+  };
+  const start = toTimestamp(startDateIso);
+  const end = toTimestamp(endDateIso);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0;
+
+  const holidays = new Set(holidayDates.map((date) => date.slice(0, 10)));
+  let businessDays = 0;
+  for (let timestamp = start; timestamp <= end; timestamp += 86_400_000) {
+    const date = new Date(timestamp);
+    const weekday = date.getUTCDay();
+    if (weekday !== 0 && weekday !== 6 && !holidays.has(date.toISOString().slice(0, 10))) {
+      businessDays += 1;
+    }
+  }
+  return businessDays;
+}
+
+export function sumApprovedVacationBusinessDays(
+  requests: readonly { leave_type: string; status: string; start_date: string; end_date: string }[],
+  year: number,
+  holidayDates: readonly string[] = []
+): number {
+  const yearStart = `${year}-01-01`;
+  const yearEnd = `${year}-12-31`;
+  return requests.reduce((sum, request) => {
+    if (request.leave_type !== 'ferias' || request.status !== 'approved') return sum;
+    const requestStart = request.start_date.slice(0, 10);
+    const requestEnd = request.end_date.slice(0, 10);
+    const overlapStart = requestStart > yearStart ? requestStart : yearStart;
+    const overlapEnd = requestEnd < yearEnd ? requestEnd : yearEnd;
+    if (overlapEnd < overlapStart) return sum;
+    return sum + countLeaveBusinessDays(overlapStart, overlapEnd, holidayDates);
+  }, 0);
+}
+
 export function calculateLeaveBalance(params: {
   hireDateIso: string;
   referenceDateIso: string;

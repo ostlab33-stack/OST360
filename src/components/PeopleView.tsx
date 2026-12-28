@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { AlertTriangle, ArrowUpDown, Bell, Briefcase, Building2, Calculator, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Eye, FileSpreadsheet, FileText, Lock, Paperclip, Pencil, Plus, RefreshCw, Search, ShieldCheck, Target, Trash2, Upload, UserCheck, Users, UserX, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, Bell, Briefcase, Building2, Calculator, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Eye, FileSpreadsheet, FileText, Lock, Paperclip, Pencil, Plus, Printer, RefreshCw, Search, ShieldCheck, Target, Trash2, Upload, UserCheck, Users, UserX, X } from 'lucide-react';
 import {
   ATTENDANCE_STATUSES,
   ATTENDANCE_STATUS_LABELS,
@@ -24,6 +24,9 @@ import {
   type TechnicalLevel,
 } from '../../shared/hrSchemas.ts';
 import { MOZAMBIQUE_PROVINCES } from '../../shared/constants.ts';
+import {
+  countLeaveBusinessDays,
+} from '../../shared/mozambiqueLaborEngine.ts';
 import {
   calculateProbationEndDate,
   daysBetween,
@@ -684,14 +687,36 @@ export function PeopleView({
   const [attPreview, setAttPreview] = useState<{ validCount: number; errors: Array<{ rowNumber: number; message: string }> } | null>(null);
 
   // M4
-  const [leaveRequests, setLeaveRequests] = useState<Array<{ id: string; employee_name: string; leave_type: LeaveType; start_date: string; end_date: string; days_requested: string; status: string; reason: string | null }>>([]);
+  const [leaveRequests, setLeaveRequests] = useState<Array<{
+    id: string;
+    employee_name: string;
+    employee_code?: string;
+    department_id?: string | null;
+    department_name?: string | null;
+    leave_type: LeaveType;
+    start_date: string;
+    end_date: string;
+    days_requested: string;
+    business_days?: number;
+    status: string;
+    reason: string | null;
+    created_at?: string;
+    approved_at?: string | null;
+  }>>([]);
   const [leaveBalances, setLeaveBalances] = useState<Array<{ employee_id: string; full_name: string; entitledDays: number; usedDays: number; availableDays: number; explanation: CalculationExplanation }>>([]);
   const [holidays, setHolidays] = useState<Array<{ id: string; holiday_date: string; name: string; is_national: boolean }>>([]);
+  const [leaveSubview, setLeaveSubview] = useState<'requests' | 'balances' | 'calendar' | 'history'>('requests');
+  const [leaveFormOpen, setLeaveFormOpen] = useState(false);
+  const [leaveSearch, setLeaveSearch] = useState('');
+  const [leaveStatusFilter, setLeaveStatusFilter] = useState('');
+  const [leaveDepartmentFilter, setLeaveDepartmentFilter] = useState('');
+  const [leaveMonth, setLeaveMonth] = useState(maputoToday().slice(0, 7));
+  const [leaveDetailTarget, setLeaveDetailTarget] = useState<(typeof leaveRequests)[number] | null>(null);
   const [leaveForm, setLeaveForm] = useState({
     employee_id: '',
     leave_type: 'ferias' as LeaveType,
-    start_date: new Date().toISOString().slice(0, 10),
-    end_date: new Date().toISOString().slice(0, 10),
+    start_date: maputoToday(),
+    end_date: maputoToday(),
     days_requested: '1',
     reason: '',
   });
@@ -1024,6 +1049,22 @@ export function PeopleView({
     }
   }
 
+  async function decideLeaveRequest(id: string, decision: 'approved' | 'rejected') {
+    try {
+      await apiRequest(`/api/hr/leaves/${id}/decide`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      await loadTab('ferias');
+      setMessage({
+        tone: 'success',
+        text: decision === 'approved' ? 'Solicitação aprovada e saldo actualizado.' : 'Solicitação rejeitada.',
+      });
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível decidir a solicitação.' });
+    }
+  }
+
   async function updateContractPreference(
     contract: ContractRecord,
     preference: { auto_renewal_enabled?: boolean; alerts_enabled?: boolean }
@@ -1292,6 +1333,44 @@ export function PeopleView({
       : ['mpesa', 'emola', 'mkesh'].includes(employee.payment_method)
         ? !employee.mobile_money_number?.trim()
         : false)
+  )).length;
+  const leaveHolidayDates = holidays.map((holiday) => holiday.holiday_date.slice(0, 10));
+  const leaveBusinessDaysPreview = leaveForm.leave_type === 'ferias'
+    ? countLeaveBusinessDays(leaveForm.start_date, leaveForm.end_date, leaveHolidayDates)
+    : Number(leaveForm.days_requested) || 0;
+  const leaveSearchValue = leaveSearch.trim().toLocaleLowerCase('pt');
+  const filteredLeaveRequests = leaveRequests.filter((request) => {
+    const matchesSearch = !leaveSearchValue || [
+      request.employee_name,
+      request.employee_code ?? '',
+      LEAVE_TYPE_LABELS[request.leave_type],
+      request.reason ?? '',
+      request.department_name ?? '',
+    ].some((value) => value.toLocaleLowerCase('pt').includes(leaveSearchValue));
+    const matchesStatus = !leaveStatusFilter || request.status === leaveStatusFilter;
+    const matchesDepartment = !leaveDepartmentFilter || request.department_id === leaveDepartmentFilter;
+    return matchesSearch && matchesStatus && matchesDepartment;
+  });
+  const pendingLeaveCount = leaveRequests.filter((request) => request.status === 'pending').length;
+  const approvedLeaveCount = leaveRequests.filter((request) => request.status === 'approved').length;
+  const [leaveCalendarYear, leaveCalendarMonth] = leaveMonth.split('-').map(Number);
+  const leaveCalendarDateCount = new Date(Date.UTC(leaveCalendarYear, leaveCalendarMonth, 0)).getUTCDate();
+  const leaveCalendarOffset = (new Date(Date.UTC(leaveCalendarYear, leaveCalendarMonth - 1, 1)).getUTCDay() + 6) % 7;
+  const leaveCalendarCellCount = Math.ceil((leaveCalendarOffset + leaveCalendarDateCount) / 7) * 7;
+  const leaveCalendarCells = Array.from({ length: leaveCalendarCellCount }, (_, index) => {
+    const day = index - leaveCalendarOffset + 1;
+    if (day < 1 || day > leaveCalendarDateCount) return null;
+    return `${leaveMonth}-${String(day).padStart(2, '0')}`;
+  });
+  const leaveCalendarLabel = new Intl.DateTimeFormat('pt-MZ', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(Date.UTC(leaveCalendarYear, leaveCalendarMonth - 1, 1)));
+  const approvedLeavesThisMonth = leaveRequests.filter((request) => (
+    request.status === 'approved'
+    && request.end_date >= `${leaveMonth}-01`
+    && request.start_date <= `${leaveMonth}-${String(leaveCalendarDateCount).padStart(2, '0')}`
   )).length;
 
   return (
@@ -2622,124 +2701,343 @@ export function PeopleView({
           {/* M4. FERIAS E LICENCAS */}
           {activeTab === 'ferias' && (
             <div className="space-y-6">
-              <SectionHeader
-                title="Férias, licenças e feriados"
-                subtitle="Saldos automáticos: 12 dias (1.º ano), depois 30 dias/ano, acumulação máx. 60 (Lei 13/2023 · Por confirmar)."
-              />
+              <header className="flex flex-col gap-4 rounded-2xl border border-blue-100 bg-white p-5 shadow-sm lg:flex-row lg:items-center lg:justify-between">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-2xl font-bold tracking-tight text-slate-950">Férias e Licenças</h2>
+                    <span className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-900">Lei n.º 13/2023</span>
+                  </div>
+                  <p className="mt-1 max-w-3xl text-sm text-slate-600">Gestão de solicitações, aprovações, saldos de férias, calendário de ausências e histórico.</p>
+                </div>
+                {perms?.can_create && (
+                  <button type="button" onClick={() => setLeaveFormOpen(true)} className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-800">
+                    <Plus className="h-4 w-4" /> Nova Solicitação (Férias / Falta)
+                  </button>
+                )}
+              </header>
 
-              {perms?.can_create && (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
+              <nav aria-label="Secções de férias e licenças" className="flex w-fit max-w-full gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1">
+                {[
+                  { id: 'requests', label: 'Solicitações & Aprovações', icon: Clock },
+                  { id: 'balances', label: 'Saldos de Férias (Lei 13/2023)', icon: ShieldCheck },
+                  { id: 'calendar', label: 'Calendário Mensal', icon: CalendarDays },
+                  { id: 'history', label: 'Histórico & Livro de Férias', icon: RefreshCw },
+                ].map((tab) => {
+                  const Icon = tab.icon;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      aria-current={leaveSubview === tab.id ? 'page' : undefined}
+                      onClick={() => setLeaveSubview(tab.id as typeof leaveSubview)}
+                      className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${leaveSubview === tab.id ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'}`}
+                    >
+                      <Icon className="h-4 w-4" /> {tab.label}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <button type="button" onClick={() => { setLeaveSubview('requests'); setLeaveStatusFilter('pending'); }} className="rounded-2xl border border-blue-100 bg-white p-4 text-left shadow-sm hover:border-amber-200">
+                  <span className="flex items-center justify-between text-sm font-medium text-slate-500">Pedidos Pendentes <span className="rounded-xl border border-amber-200 bg-amber-50 p-2 text-amber-700"><Clock className="h-5 w-5" /></span></span>
+                  <strong className="mt-1 block text-2xl tabular-nums text-amber-600">{pendingLeaveCount}</strong>
+                  <span className="mt-1 block text-sm text-slate-500">Aguardam validação ou parecer</span>
+                </button>
+                <button type="button" onClick={() => { setLeaveSubview('requests'); setLeaveStatusFilter('approved'); }} className="rounded-2xl border border-blue-100 bg-white p-4 text-left shadow-sm hover:border-blue-200">
+                  <span className="flex items-center justify-between text-sm font-medium text-slate-500">Ausências Homologadas <span className="rounded-xl border border-blue-200 bg-blue-50 p-2 text-blue-700"><CheckCircle2 className="h-5 w-5" /></span></span>
+                  <strong className="mt-1 block text-2xl tabular-nums text-blue-700">{approvedLeaveCount}</strong>
+                  <span className="mt-1 block text-sm text-slate-500">Deferidas com parecer favorável</span>
+                </button>
+                <button type="button" onClick={() => setLeaveSubview('calendar')} className="rounded-2xl border border-blue-100 bg-white p-4 text-left shadow-sm hover:border-blue-200">
+                  <span className="flex items-center justify-between text-sm font-medium text-slate-500">Em Gozo no Mês Corrente <span className="rounded-xl border border-blue-200 bg-blue-50 p-2 text-blue-700"><CalendarDays className="h-5 w-5" /></span></span>
+                  <strong className="mt-1 block text-2xl tabular-nums text-blue-700">{approvedLeavesThisMonth}</strong>
+                  <span className="mt-1 block text-sm text-slate-500">Ausências aprovadas neste mês</span>
+                </button>
+              </div>
+
+              {leaveSubview === 'requests' && (
+                <section className="space-y-4">
+                  <div className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm">
+                    <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                      <label className="relative block w-full lg:max-w-md">
+                        <Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                        <input value={leaveSearch} onChange={(event) => setLeaveSearch(event.target.value)} placeholder="Pesquisar por colaborador, tipo ou motivo..." className="min-h-10 w-full rounded-lg border border-blue-100 bg-white py-2 pl-10 pr-3 text-sm text-slate-800 placeholder:text-slate-400" />
+                      </label>
+                      {perms?.can_create && <button type="button" onClick={() => setLeaveFormOpen(true)} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800"><CalendarDays className="h-4 w-4" /> Submeter Nova Solicitação</button>}
+                    </div>
+                    <div className="mt-3 flex flex-col gap-3 border-t border-blue-100 pt-3 lg:flex-row lg:items-center lg:justify-between">
+                      <div className="flex flex-wrap items-center gap-2 text-sm">
+                        <span className="mr-1 text-slate-500">Estado:</span>
+                        {[
+                          { label: 'Todas', value: '' },
+                          { label: 'Pendentes', value: 'pending' },
+                          { label: 'Aprovadas', value: 'approved' },
+                          { label: 'Rejeitadas', value: 'rejected' },
+                          { label: 'Canceladas', value: 'cancelled' },
+                        ].map((filter) => (
+                          <button key={filter.value || 'all'} type="button" onClick={() => setLeaveStatusFilter(filter.value)} className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${leaveStatusFilter === filter.value ? 'bg-slate-900 text-white' : 'bg-blue-50 text-slate-600 hover:bg-blue-100'}`}>{filter.label}</button>
+                        ))}
+                      </div>
+                      <label className="flex items-center gap-2 text-sm text-slate-500">
+                        Departamento:
+                        <select value={leaveDepartmentFilter} onChange={(event) => setLeaveDepartmentFilter(event.target.value)} className="min-h-9 rounded-lg border border-blue-100 bg-white px-3 text-xs text-slate-700">
+                          <option value="">Todos os Departamentos</option>
+                          {lookups.departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
+                  {filteredLeaveRequests.length === 0 ? (
+                    <EmptyState title="Sem solicitações para mostrar" description="Altere os filtros ou submeta uma nova solicitação." />
+                  ) : filteredLeaveRequests.map((request) => {
+                    const statusPresentation: Record<string, { label: string; className: string }> = {
+                      pending: { label: 'Pendente', className: 'border-amber-200 bg-amber-50 text-amber-800' },
+                      approved: { label: 'Aprovada', className: 'border-emerald-200 bg-emerald-50 text-emerald-800' },
+                      rejected: { label: 'Rejeitada', className: 'border-rose-200 bg-rose-50 text-rose-800' },
+                      cancelled: { label: 'Cancelada', className: 'border-slate-200 bg-slate-100 text-slate-700' },
+                    };
+                    const status = statusPresentation[request.status] ?? { label: request.status, className: 'border-slate-200 bg-slate-100 text-slate-700' };
+                    return (
+                      <article key={request.id} className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm">
+                        <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${status.className}`}>{status.label}</span>
+                              <span className="text-sm font-bold text-slate-900">{LEAVE_TYPE_LABELS[request.leave_type]}</span>
+                              {request.leave_type === 'ferias' && <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-800">Subsídio de férias · Lei 13/2023</span>}
+                            </div>
+                            <p className="mt-2 text-sm font-semibold text-slate-900">{request.employee_name}{request.department_name ? <span className="font-normal text-slate-500"> · {request.department_name}</span> : null}</p>
+                            <p className="mt-1 text-xs text-slate-500">{request.reason || 'Sem motivo indicado'}</p>
+                          </div>
+                          <div className="grid grid-cols-2 gap-3 text-sm xl:min-w-[370px]">
+                            <div><p className="text-xs font-medium uppercase text-slate-500">Período</p><p className="mt-1 font-semibold text-slate-900">{formatDateMz(request.start_date)} até {formatDateMz(request.end_date)}</p></div>
+                            <div className="rounded-lg border border-blue-100 px-3 py-2"><p className="text-xs uppercase text-slate-500">Duração</p><p className="font-bold text-slate-900">{request.business_days ?? Number(request.days_requested)} {request.leave_type === 'ferias' ? 'dias úteis' : 'dias'}</p></div>
+                          </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button type="button" title="Imprimir" aria-label="Imprimir solicitação" onClick={() => window.print()} className="rounded-lg border border-blue-100 p-2 text-slate-600 hover:bg-blue-50"><Printer className="h-4 w-4" /></button>
+                            <button type="button" onClick={() => setLeaveDetailTarget(request)} className="inline-flex min-h-10 items-center gap-1 rounded-lg px-3 text-sm font-semibold text-blue-800 hover:bg-blue-50">Detalhes <ChevronRight className="h-4 w-4" /></button>
+                          </div>
+                        </div>
+                        {request.status === 'pending' && perms?.can_approve && (
+                          <div className="mt-4 flex justify-end gap-2 border-t border-slate-100 pt-3">
+                            <button type="button" onClick={() => void decideLeaveRequest(request.id, 'rejected')} className="rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50">Rejeitar</button>
+                            <button type="button" onClick={() => void decideLeaveRequest(request.id, 'approved')} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800">Aprovar</button>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </section>
+              )}
+
+              {leaveSubview === 'balances' && (
+                <section className="overflow-x-auto rounded-2xl border border-blue-100 bg-white shadow-sm">
+                  <div className="border-b border-blue-100 px-5 py-4">
+                    <h3 className="text-sm font-bold text-slate-900">Saldos de Férias</h3>
+                    <p className="mt-1 text-xs text-slate-500">Os dias gozados consideram férias aprovadas, dias úteis e feriados registados.</p>
+                  </div>
+                  {leaveBalances.length === 0 ? <p className="p-5 text-sm text-slate-500">Não há colaboradores activos para apresentar.</p> : (
+                    <table className="w-full min-w-[760px] text-left text-sm">
+                      <thead className="border-b border-slate-100 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                        <tr><th className="px-5 py-3">Colaborador</th><th className="px-4 py-3 text-right">Direito</th><th className="px-4 py-3 text-right">Dias gozados</th><th className="px-4 py-3 text-right">Disponível</th><th className="px-4 py-3 text-right">Cálculo</th></tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {leaveBalances.map((balance) => (
+                          <tr key={balance.employee_id} className="hover:bg-blue-50/40">
+                            <td className="px-5 py-3 font-semibold text-slate-900">{balance.full_name}</td>
+                            <td className="px-4 py-3 text-right tabular-nums">{balance.entitledDays} dias</td>
+                            <td className="px-4 py-3 text-right tabular-nums">{balance.usedDays} dias</td>
+                            <td className="px-4 py-3 text-right font-bold tabular-nums text-blue-800">{balance.availableDays} dias</td>
+                            <td className="px-4 py-3 text-right"><button type="button" onClick={() => setCalcModal(balance.explanation)} className="inline-flex items-center gap-1 text-xs font-semibold text-blue-800 hover:underline"><Calculator className="h-3.5 w-3.5" /> Ver cálculo</button></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </section>
+              )}
+
+              {leaveSubview === 'calendar' && (
+                <section className="space-y-4">
+                  <div className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm">
+                    <div className="mb-4 flex items-center justify-between gap-3">
+                      <button type="button" aria-label="Mês anterior" onClick={() => {
+                        const [year, month] = leaveMonth.split('-').map(Number);
+                        setLeaveMonth(new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7));
+                      }} className="rounded-lg border border-blue-100 p-2 text-blue-800 hover:bg-blue-50"><ChevronLeft className="h-4 w-4" /></button>
+                      <h3 className="text-base font-bold capitalize text-slate-900">{leaveCalendarLabel}</h3>
+                      <button type="button" aria-label="Mês seguinte" onClick={() => {
+                        const [year, month] = leaveMonth.split('-').map(Number);
+                        setLeaveMonth(new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 7));
+                      }} className="rounded-lg border border-blue-100 p-2 text-blue-800 hover:bg-blue-50"><ChevronRight className="h-4 w-4" /></button>
+                    </div>
+                    <div className="grid grid-cols-7 border-l border-t border-slate-200">
+                      {['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'].map((day) => <div key={day} className="border-b border-r border-slate-200 bg-slate-50 p-2 text-center text-xs font-semibold text-slate-600">{day}</div>)}
+                      {leaveCalendarCells.map((date, index) => {
+                        if (!date) return <div key={`empty-${index}`} className="min-h-24 border-b border-r border-slate-200 bg-slate-50/50" />;
+                        const dayHolidays = holidays.filter((holiday) => holiday.holiday_date.slice(0, 10) === date);
+                        const dayRequests = leaveRequests.filter((request) => (
+                          request.status === 'approved' && request.start_date <= date && request.end_date >= date
+                        ));
+                        return (
+                          <div key={date} className={`min-h-24 border-b border-r border-slate-200 p-2 ${dayHolidays.length ? 'bg-amber-50/60' : 'bg-white'}`}>
+                            <span className="text-xs font-semibold tabular-nums text-slate-700">{Number(date.slice(-2))}</span>
+                            {dayHolidays.map((holiday) => <p key={holiday.id} className="mt-1 truncate rounded bg-amber-100 px-1.5 py-1 text-[10px] font-semibold text-amber-900" title={holiday.name}>{holiday.name}</p>)}
+                            {dayRequests.slice(0, 2).map((request) => <p key={request.id} className="mt-1 truncate rounded bg-blue-100 px-1.5 py-1 text-[10px] font-medium text-blue-900" title={request.employee_name}>{request.employee_name}</p>)}
+                            {dayRequests.length > 2 && <p className="mt-1 text-[10px] text-slate-500">+{dayRequests.length - 2} ausências</p>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-900">Feriados e dias não úteis</h3>
+                      <span className="text-xs text-slate-500">{holidays.length} registados</span>
+                    </div>
+                    {perms?.can_create && (
+                      <form onSubmit={async (event) => {
+                        event.preventDefault();
+                        try {
+                          await apiRequest('/api/hr/holidays', { method: 'POST', body: JSON.stringify({ ...holidayForm, is_national: true }) });
+                          setHolidayForm({ holiday_date: '', name: '' });
+                          await loadTab('ferias');
+                          setMessage({ tone: 'success', text: 'Feriado adicionado.' });
+                        } catch (err) {
+                          setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível adicionar o feriado.' });
+                        }
+                      }} className="mb-3 flex flex-wrap gap-2">
+                        <input required type="date" value={holidayForm.holiday_date} onChange={(event) => setHolidayForm({ ...holidayForm, holiday_date: event.target.value })} className="min-h-10 rounded-lg border border-slate-200 px-3 text-sm" />
+                        <input required placeholder="Nome do feriado" value={holidayForm.name} onChange={(event) => setHolidayForm({ ...holidayForm, name: event.target.value })} className="min-h-10 min-w-48 flex-1 rounded-lg border border-slate-200 px-3 text-sm" />
+                        <button type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800">Adicionar feriado</button>
+                      </form>
+                    )}
+                    <ul className="divide-y divide-slate-100 text-sm">
+                      {holidays.map((holiday) => <li key={holiday.id} className="flex justify-between gap-3 py-2"><span className="font-medium text-slate-800">{holiday.name}</span><span className="shrink-0 text-slate-500">{formatDateMz(holiday.holiday_date)}</span></li>)}
+                    </ul>
+                  </div>
+                </section>
+              )}
+
+              {leaveSubview === 'history' && (
+                <section className="overflow-x-auto rounded-2xl border border-blue-100 bg-white shadow-sm">
+                  <div className="border-b border-blue-100 px-5 py-4">
+                    <h3 className="text-sm font-bold text-slate-900">Histórico e Livro de Férias</h3>
+                    <p className="mt-1 text-xs text-slate-500">Registo cronológico das solicitações e decisões.</p>
+                  </div>
+                  {leaveRequests.length === 0 ? <p className="p-5 text-sm text-slate-500">Ainda não há movimentos registados.</p> : (
+                    <table className="w-full min-w-[850px] text-left text-xs">
+                      <thead className="border-b border-slate-100 bg-slate-50 font-semibold uppercase text-slate-500">
+                        <tr><th className="px-4 py-3">Data do pedido</th><th className="px-4 py-3">Colaborador</th><th className="px-4 py-3">Tipo</th><th className="px-4 py-3">Período</th><th className="px-4 py-3 text-right">Dias úteis</th><th className="px-4 py-3">Estado</th><th className="px-4 py-3">Decisão</th></tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {[...leaveRequests].sort((a, b) => b.start_date.localeCompare(a.start_date)).map((request) => (
+                          <tr key={request.id}>
+                            <td className="px-4 py-3">{request.created_at ? formatDateMz(request.created_at) : '—'}</td>
+                            <td className="px-4 py-3 font-semibold text-slate-900">{request.employee_name}</td>
+                            <td className="px-4 py-3">{LEAVE_TYPE_LABELS[request.leave_type]}</td>
+                            <td className="px-4 py-3">{formatDateMz(request.start_date)} – {formatDateMz(request.end_date)}</td>
+                            <td className="px-4 py-3 text-right tabular-nums">{request.business_days ?? Number(request.days_requested)}</td>
+                            <td className="px-4 py-3">{request.status === 'approved' ? 'Aprovada' : request.status === 'pending' ? 'Pendente' : request.status === 'rejected' ? 'Rejeitada' : 'Cancelada'}</td>
+                            <td className="px-4 py-3">{request.approved_at ? formatDateMz(request.approved_at) : '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </section>
+              )}
+
+              {leaveFormOpen && perms?.can_create && (
+                <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/40 p-3" onMouseDown={(event) => { if (event.target === event.currentTarget) setLeaveFormOpen(false); }}>
+                  <form onSubmit={async (event) => {
+                    event.preventDefault();
+                    if (leaveForm.leave_type === 'ferias' && leaveBusinessDaysPreview < 1) {
+                      setMessage({ tone: 'error', text: 'O período seleccionado não contém dias úteis de férias.' });
+                      return;
+                    }
                     try {
                       await apiRequest('/api/hr/leaves', {
                         method: 'POST',
-                        body: JSON.stringify({ ...leaveForm, days_requested: Number(leaveForm.days_requested) || 1 }),
+                        body: JSON.stringify({
+                          ...leaveForm,
+                          days_requested: leaveForm.leave_type === 'ferias' ? leaveBusinessDaysPreview : Number(leaveForm.days_requested) || 1,
+                        }),
                       });
+                      setLeaveFormOpen(false);
                       setLeaveForm({ ...leaveForm, reason: '' });
-                      setMessage({ tone: 'success', text: 'Pedido de férias/licença submetido.' });
-                      void loadTab('ferias');
+                      await loadTab('ferias');
+                      setMessage({ tone: 'success', text: 'Solicitação submetida para aprovação.' });
                     } catch (err) {
-                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao submeter pedido.' });
+                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível submeter a solicitação.' });
                     }
-                  }}
-                  className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 md:grid-cols-6 gap-3 items-end"
-                >
-                  <select required value={leaveForm.employee_id} onChange={(e) => setLeaveForm({ ...leaveForm, employee_id: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px] md:col-span-2">
-                    <option value="">Colaborador</option>
-                    {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name}</option>)}
-                  </select>
-                  <select value={leaveForm.leave_type} onChange={(e) => setLeaveForm({ ...leaveForm, leave_type: e.target.value as LeaveType })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px] md:col-span-2">
-                    {LEAVE_TYPES.map((l) => <option key={l} value={l}>{LEAVE_TYPE_LABELS[l]}</option>)}
-                  </select>
-                  <input required type="date" value={leaveForm.start_date} onChange={(e) => setLeaveForm({ ...leaveForm, start_date: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                  <input required type="date" value={leaveForm.end_date} onChange={(e) => setLeaveForm({ ...leaveForm, end_date: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                  <input required type="number" step="0.5" min="0.5" placeholder="Dias" value={leaveForm.days_requested} onChange={(e) => setLeaveForm({ ...leaveForm, days_requested: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                  <input placeholder="Motivo / observações" value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px] md:col-span-4" />
-                  <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">Pedir</button>
-                </form>
-              )}
-
-              {leaveBalances.length > 0 && (
-                <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
-                  <div className="px-4 py-3 border-b border-slate-200 text-sm font-semibold text-slate-900">Saldos automáticos de férias</div>
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                      <tr><th className="px-4 py-2.5">Colaborador</th><th className="px-4 py-2.5 text-right">Direito</th><th className="px-4 py-2.5 text-right">Gozados</th><th className="px-4 py-2.5 text-right">Disponível</th><th className="px-4 py-2.5 text-right">Fórmula</th></tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {leaveBalances.map((b) => (
-                        <tr key={b.employee_id}>
-                          <td className="px-4 py-2.5 font-medium">{b.full_name}</td>
-                          <td className="px-4 py-2.5 text-right font-mono tabular-nums">{b.entitledDays} d</td>
-                          <td className="px-4 py-2.5 text-right font-mono tabular-nums">{b.usedDays} d</td>
-                          <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-brand-800">{b.availableDays} d</td>
-                          <td className="px-4 py-2.5 text-right">
-                            <button type="button" onClick={() => setCalcModal(b.explanation)} className="inline-flex items-center gap-1 text-brand-700 hover:underline">
-                              <Calculator className="w-3.5 h-3.5" /> Como foi calculado?
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  }} className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+                    <div className="mb-5 flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                      <div><h3 className="text-lg font-bold text-slate-900">Nova Solicitação</h3><p className="mt-1 text-sm text-slate-500">Informe o colaborador, o tipo e o período de ausência.</p></div>
+                      <button type="button" aria-label="Fechar" onClick={() => setLeaveFormOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Colaborador
+                        <select required value={leaveForm.employee_id} onChange={(event) => setLeaveForm({ ...leaveForm, employee_id: event.target.value })} className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 px-3 text-sm font-normal text-slate-900">
+                          <option value="">Seleccione o colaborador</option>
+                          {employees.filter((employee) => employee.status === 'active').map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name} · {employee.employee_code}</option>)}
+                        </select>
+                      </label>
+                      <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Tipo de solicitação
+                        <select required value={leaveForm.leave_type} onChange={(event) => setLeaveForm({ ...leaveForm, leave_type: event.target.value as LeaveType })} className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 px-3 text-sm font-normal text-slate-900">
+                          {LEAVE_TYPES.map((type) => <option key={type} value={type}>{LEAVE_TYPE_LABELS[type]}</option>)}
+                        </select>
+                      </label>
+                      <label className="text-xs font-semibold text-slate-600">Data de início
+                        <input required type="date" value={leaveForm.start_date} onChange={(event) => setLeaveForm({ ...leaveForm, start_date: event.target.value })} className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 px-3 text-sm font-normal text-slate-900" />
+                      </label>
+                      <label className="text-xs font-semibold text-slate-600">Data de fim
+                        <input required type="date" min={leaveForm.start_date} value={leaveForm.end_date} onChange={(event) => setLeaveForm({ ...leaveForm, end_date: event.target.value })} className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 px-3 text-sm font-normal text-slate-900" />
+                      </label>
+                      {leaveForm.leave_type === 'ferias' ? (
+                        <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-4 sm:col-span-2">
+                          <p className="text-xs font-semibold uppercase tracking-wide text-blue-900">Duração calculada</p>
+                          <p className="mt-1 text-xl font-bold tabular-nums text-blue-900">{leaveBusinessDaysPreview} dias úteis</p>
+                          <p className="mt-1 text-xs text-slate-600">Fins-de-semana e feriados registados não são descontados do saldo.</p>
+                        </div>
+                      ) : (
+                        <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Dias solicitados
+                          <input required type="number" step="0.5" min="0.5" max="120" value={leaveForm.days_requested} onChange={(event) => setLeaveForm({ ...leaveForm, days_requested: event.target.value })} className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 px-3 text-sm font-normal text-slate-900" />
+                        </label>
+                      )}
+                      <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Motivo / observações
+                        <textarea rows={3} value={leaveForm.reason} onChange={(event) => setLeaveForm({ ...leaveForm, reason: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal text-slate-900" />
+                      </label>
+                    </div>
+                    <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-4">
+                      <button type="button" onClick={() => setLeaveFormOpen(false)} className="min-h-10 rounded-lg border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancelar</button>
+                      <button type="submit" className="min-h-10 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800">Submeter solicitação</button>
+                    </div>
+                  </form>
                 </div>
               )}
 
-              <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
-                <div className="px-4 py-3 border-b border-slate-200 text-sm font-semibold text-slate-900">Pedidos ({leaveRequests.length})</div>
-                {leaveRequests.length === 0 ? (
-                  <p className="p-5 text-xs text-slate-500">Sem pedidos registados.</p>
-                ) : (
-                  <table className="w-full text-xs text-left">
-                    <tbody className="divide-y divide-slate-100">
-                      {leaveRequests.map((r) => (
-                        <tr key={r.id}>
-                          <td className="px-4 py-2.5 font-medium">{r.employee_name}</td>
-                          <td className="px-4 py-2.5">{LEAVE_TYPE_LABELS[r.leave_type]}</td>
-                          <td className="px-4 py-2.5 font-mono">{formatDateMz(r.start_date)} → {formatDateMz(r.end_date)} ({r.days_requested}d)</td>
-                          <td className="px-4 py-2.5">{r.status}</td>
-                          <td className="px-4 py-2.5 text-right">
-                            {r.status === 'pending' && perms?.can_approve && (
-                              <div className="flex justify-end gap-2">
-                                <button type="button" onClick={async () => { await apiRequest(`/api/hr/leaves/${r.id}/decide`, { method: 'POST', body: JSON.stringify({ decision: 'approved' }) }); void loadTab('ferias'); }} className="text-emerald-700 font-semibold hover:underline">Aprovar</button>
-                                <button type="button" onClick={async () => { await apiRequest(`/api/hr/leaves/${r.id}/decide`, { method: 'POST', body: JSON.stringify({ decision: 'rejected' }) }); void loadTab('ferias'); }} className="text-red-700 font-semibold hover:underline">Recusar</button>
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                <p className="text-sm font-semibold text-slate-900">Calendário de feriados ({holidays.length})</p>
-                {perms?.can_create && (
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      await apiRequest('/api/hr/holidays', { method: 'POST', body: JSON.stringify({ ...holidayForm, is_national: true }) });
-                      setHolidayForm({ holiday_date: '', name: '' });
-                      void loadTab('ferias');
-                    }}
-                    className="flex flex-wrap gap-2"
-                  >
-                    <input required type="date" value={holidayForm.holiday_date} onChange={(e) => setHolidayForm({ ...holidayForm, holiday_date: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
-                    <input required placeholder="Nome do feriado" value={holidayForm.name} onChange={(e) => setHolidayForm({ ...holidayForm, name: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5 text-xs flex-1 min-w-[180px]" />
-                    <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-brand-700 rounded">Adicionar</button>
-                  </form>
-                )}
-                <ul className="divide-y divide-slate-100 text-xs">
-                  {holidays.map((h) => (
-                    <li key={h.id} className="py-2 flex justify-between">
-                      <span className="font-medium text-slate-900">{h.name}</span>
-                      <span className="font-mono text-slate-500">{formatDateMz(h.holiday_date)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              {leaveDetailTarget && (
+                <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/40 p-3" onMouseDown={(event) => { if (event.target === event.currentTarget) setLeaveDetailTarget(null); }}>
+                  <section role="dialog" aria-modal="true" aria-labelledby="leave-detail-title" className="w-full max-w-xl rounded-2xl bg-white p-5 shadow-2xl">
+                    <header className="mb-4 flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                      <div><h3 id="leave-detail-title" className="text-lg font-bold text-slate-900">Detalhes da solicitação</h3><p className="mt-1 text-sm text-slate-500">{leaveDetailTarget.employee_name}</p></div>
+                      <button type="button" aria-label="Fechar detalhes" onClick={() => setLeaveDetailTarget(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+                    </header>
+                    <dl className="grid grid-cols-2 gap-4 text-sm">
+                      <div><dt className="text-xs text-slate-500">Tipo</dt><dd className="mt-1 font-semibold">{LEAVE_TYPE_LABELS[leaveDetailTarget.leave_type]}</dd></div>
+                      <div><dt className="text-xs text-slate-500">Estado</dt><dd className="mt-1 font-semibold">{leaveDetailTarget.status === 'approved' ? 'Aprovada' : leaveDetailTarget.status === 'pending' ? 'Pendente' : leaveDetailTarget.status === 'rejected' ? 'Rejeitada' : 'Cancelada'}</dd></div>
+                      <div><dt className="text-xs text-slate-500">Início</dt><dd className="mt-1 font-semibold">{formatDateMz(leaveDetailTarget.start_date)}</dd></div>
+                      <div><dt className="text-xs text-slate-500">Fim</dt><dd className="mt-1 font-semibold">{formatDateMz(leaveDetailTarget.end_date)}</dd></div>
+                      <div><dt className="text-xs text-slate-500">Duração</dt><dd className="mt-1 font-semibold">{leaveDetailTarget.business_days ?? Number(leaveDetailTarget.days_requested)} {leaveDetailTarget.leave_type === 'ferias' ? 'dias úteis' : 'dias'}</dd></div>
+                      <div className="col-span-2"><dt className="text-xs text-slate-500">Motivo / observações</dt><dd className="mt-1 whitespace-pre-wrap font-medium">{leaveDetailTarget.reason || 'Sem motivo indicado.'}</dd></div>
+                    </dl>
+                    {leaveDetailTarget.status === 'pending' && perms?.can_approve && <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => { setLeaveDetailTarget(null); void decideLeaveRequest(leaveDetailTarget.id, 'rejected'); }} className="rounded-lg border border-rose-200 px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50">Rejeitar</button><button type="button" onClick={() => { setLeaveDetailTarget(null); void decideLeaveRequest(leaveDetailTarget.id, 'approved'); }} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800">Aprovar</button></div>}
+                  </section>
+                </div>
+              )}
             </div>
           )}
 

@@ -745,7 +745,7 @@ router.get('/hr/portal/me', requireTenant, async (req: AuthenticatedRequest, res
     }
     const emp = empRes.rows[0];
     const [leaves, absences, myRequests] = await Promise.all([
-      client.query(`SELECT id, leave_type, start_date::text, end_date::text, business_days, status FROM leave_requests WHERE employee_id = $1 ORDER BY start_date DESC LIMIT 20`, [emp.id]),
+      client.query(`SELECT id, leave_type, start_date::text, end_date::text, days_requested::text AS business_days, status FROM leave_requests WHERE employee_id = $1 ORDER BY start_date DESC LIMIT 20`, [emp.id]),
       client.query(`SELECT id, work_date::text, status, notes FROM attendance_records WHERE employee_id = $1 AND status IN ('falta_injustificada','falta_justificada') ORDER BY work_date DESC LIMIT 20`, [emp.id]),
       client.query(`SELECT * FROM employee_data_update_requests WHERE employee_id = $1 ORDER BY created_at DESC LIMIT 20`, [emp.id]),
     ]);

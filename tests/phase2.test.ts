@@ -5,6 +5,8 @@ import path from 'node:path';
 import {
   calculateForeignQuota,
   calculateLeaveBalance,
+  countLeaveBusinessDays,
+  sumApprovedVacationBusinessDays,
   checkOvertimeLimits,
   getMaxProbationMonths,
 } from '../shared/mozambiqueLaborEngine.ts';
@@ -93,6 +95,25 @@ test('Ferias Lei 13/2023: 12 dias 1.o ano, 30 seguintes, limite 60', () => {
   assert.equal(capped.entitledDays, 30);
   assert.equal(capped.cappedWarning, true);
   assert.equal(capped.availableDays, 55);
+});
+
+test('Férias conta dias úteis entre as datas e exclui fins-de-semana e feriados', () => {
+  assert.equal(countLeaveBusinessDays('2026-11-03', '2026-11-17'), 11);
+  assert.equal(countLeaveBusinessDays('2026-11-03', '2026-11-17', ['2026-11-11']), 10);
+  assert.equal(countLeaveBusinessDays('2026-11-07', '2026-11-08'), 0);
+  assert.equal(countLeaveBusinessDays('2026-02-30', '2026-03-02'), 0);
+  assert.equal(countLeaveBusinessDays('2026-11-17', '2026-11-03'), 0);
+});
+
+test('Saldo desconta férias aprovadas, ignora pendentes/rejeitadas e reparte períodos entre anos', () => {
+  const requests = [
+    { leave_type: 'ferias', status: 'approved', start_date: '2026-11-03', end_date: '2026-11-17' },
+    { leave_type: 'ferias', status: 'approved', start_date: '2025-12-29', end_date: '2026-01-05' },
+    { leave_type: 'ferias', status: 'pending', start_date: '2026-11-03', end_date: '2026-11-17' },
+    { leave_type: 'ferias', status: 'rejected', start_date: '2026-11-03', end_date: '2026-11-17' },
+    { leave_type: 'doenca', status: 'approved', start_date: '2026-11-03', end_date: '2026-11-17' },
+  ];
+  assert.equal(sumApprovedVacationBusinessDays(requests, 2026, ['2026-11-11', '2026-01-01']), 12);
 });
 
 test('Schema Fase 2 aplica ENABLE e FORCE ROW LEVEL SECURITY e bloqueio de mes fechado', () => {

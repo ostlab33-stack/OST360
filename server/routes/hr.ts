@@ -19,6 +19,8 @@ import {
 import {
   calculateForeignQuota,
   calculateLeaveBalance,
+  countLeaveBusinessDays,
+  sumApprovedVacationBusinessDays,
   checkOvertimeLimits,
   diffDaysFromToday,
 } from '../../shared/mozambiqueLaborEngine.ts';
@@ -1765,15 +1767,20 @@ router.post('/hr/attendance/close-month', requireTenant, requirePermission('pess
 router.get('/hr/leaves', requireTenant, requirePermission('pessoas', 'can_view'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
   const scope = buildEmployeeScopeSql(t, 1);
-  const year = Number(req.query.year ?? new Date().getFullYear());
+  const requestedYear = Number(req.query.year ?? new Date().getFullYear());
+  const year = Number.isInteger(requestedYear) && requestedYear >= 1900 && requestedYear <= 9999
+    ? requestedYear
+    : new Date().getFullYear();
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
     const [requests, employees, holidays] = await Promise.all([
       client.query(
-        `SELECT l.*, e.full_name AS employee_name, e.employee_code
+        `SELECT l.*, e.full_name AS employee_name, e.employee_code,
+                e.department_id, d.name AS department_name
          FROM leave_requests l
-         JOIN employees e ON e.id = l.employee_id
+         JOIN employees e ON e.id = l.employee_id AND e.company_id = l.company_id
+         LEFT JOIN departments d ON d.id = e.department_id AND d.company_id = e.company_id
          WHERE ${scope.clause}
          ORDER BY l.start_date DESC`,
         scope.params
@@ -1785,13 +1792,37 @@ router.get('/hr/leaves', requireTenant, requirePermission('pessoas', 'can_view')
          ORDER BY e.full_name ASC`,
         scope.params
       ),
-      client.query(`SELECT * FROM company_holidays ORDER BY holiday_date ASC`),
+      client.query(
+        `SELECT id, holiday_date::text AS holiday_date, name, is_national
+         FROM company_holidays
+         WHERE company_id = $1
+         ORDER BY holiday_date ASC`,
+        [t.companyId]
+      ),
     ]);
 
+    const holidayDates = holidays.rows.map((holiday) => String(holiday.holiday_date).slice(0, 10));
+    const normalizedRequests = requests.rows.map((request) => {
+      const businessDays = request.leave_type === 'ferias'
+        ? countLeaveBusinessDays(
+          String(request.start_date).slice(0, 10),
+          String(request.end_date).slice(0, 10),
+          holidayDates
+        )
+        : Number(request.days_requested);
+      return {
+        ...request,
+        days_requested: String(businessDays),
+        business_days: businessDays,
+      };
+    });
+
     const balances = employees.rows.map((emp) => {
-      const usedDays = requests.rows
-        .filter((r) => r.employee_id === emp.id && r.leave_type === 'ferias' && r.status === 'approved' && String(r.start_date).startsWith(String(year)))
-        .reduce((sum, r) => sum + Number(r.days_requested), 0);
+      const usedDays = sumApprovedVacationBusinessDays(
+        normalizedRequests.filter((request) => request.employee_id === emp.id),
+        year,
+        holidayDates
+      );
       return {
         employee_id: emp.id,
         full_name: emp.full_name,
@@ -1806,7 +1837,7 @@ router.get('/hr/leaves', requireTenant, requirePermission('pessoas', 'can_view')
     });
 
     return {
-      requests: requests.rows,
+      requests: normalizedRequests,
       balances,
       holidays: holidays.rows,
     };
@@ -1822,11 +1853,35 @@ router.post('/hr/leaves', requireTenant, requirePermission('pessoas', 'can_creat
   const d = parsed.data;
   if (d.end_date < d.start_date) return res.status(400).json({ error: 'A data de fim não pode ser anterior à data de início.' });
 
-  const created = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+  const result = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    const employee = await client.query(
+      `SELECT id FROM employees WHERE id = $1 AND company_id = $2 AND status = 'active' FOR SHARE`,
+      [d.employee_id, t.companyId]
+    );
+    if (!employee.rowCount) return { error: 'Colaborador activo não encontrado nesta empresa.', status: 404 as const };
+
+    let daysRequested = d.days_requested;
+    if (d.leave_type === 'ferias') {
+      const holidays = await client.query(
+        `SELECT holiday_date::text AS holiday_date
+         FROM company_holidays
+         WHERE company_id = $1`,
+        [t.companyId]
+      );
+      daysRequested = countLeaveBusinessDays(
+        d.start_date,
+        d.end_date,
+        holidays.rows.map((holiday) => String(holiday.holiday_date).slice(0, 10))
+      );
+      if (daysRequested < 1) {
+        return { error: 'O período seleccionado não contém dias úteis de férias.', status: 400 as const };
+      }
+    }
+
     const r = await client.query(
       `INSERT INTO leave_requests (company_id, employee_id, leave_type, start_date, end_date, days_requested, reason, status, created_by_membership_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8) RETURNING *`,
-      [t.companyId, d.employee_id, d.leave_type, d.start_date, d.end_date, d.days_requested, d.reason ?? null, t.membershipId]
+      [t.companyId, d.employee_id, d.leave_type, d.start_date, d.end_date, daysRequested, d.reason ?? null, t.membershipId]
     );
     await writeAuditLog(client, {
       companyId: t.companyId,
@@ -1839,9 +1894,10 @@ router.post('/hr/leaves', requireTenant, requirePermission('pessoas', 'can_creat
       ipPrefix: req.ipPrefix,
       requestId: req.requestId,
     });
-    return r.rows[0];
+    return { data: r.rows[0], status: 201 as const };
   });
-  return res.status(201).json(created);
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
+  return res.status(201).json(result.data);
 });
 
 router.post('/hr/leaves/:id/decide', requireTenant, requirePermission('pessoas', 'can_approve'), async (req: AuthenticatedRequest, res) => {
