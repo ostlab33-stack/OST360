@@ -1,0 +1,6 @@
+{
+  "name": "OST Business360",
+  "description": "Plataforma multi-empresa de gestão de RH, salários, facturação, contabilidade e fiscalidade para PMEs moçambicanas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
