@@ -172,6 +172,12 @@ export const authSignUpSchema = z.object({
   name: z.string().trim().min(2, 'Informe o seu nome.').max(120),
   email: z.string().trim().email('Informe um e-mail válido.'),
   password: z.string().min(8, 'A palavra-passe deve ter pelo menos 8 caracteres.'),
+  privacyAccepted: z.literal(true, {
+    message: 'É obrigatório aceitar a Política de Privacidade.',
+  }),
+  privacyVersion: z.literal('1.0', {
+    message: 'A versão da Política de Privacidade é inválida.',
+  }),
 });
 
 export const mfaVerifySchema = z.object({

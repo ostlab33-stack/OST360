@@ -1,5 +1,21 @@
 @import "tailwindcss";
 
+.privacy-policy-copy {
+  text-align: justify;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+}
+
+.privacy-policy-copy .text-center {
+  text-align: center;
+}
+
+@media (max-width: 639px) {
+  .privacy-policy-copy {
+    text-align: left;
+  }
+}
+
 @theme {
   --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
   --font-sans: "Public Sans", system-ui, sans-serif;

@@ -43,6 +43,7 @@ import { TreasuryView, type TreasuryTab } from './components/TreasuryView.tsx';
 import { AccountingView, type AccountingTab } from './components/AccountingView.tsx';
 import { TaxesView, type TaxesTab } from './components/TaxesView.tsx';
 import { ReportsView, type ReportsTab } from './components/ReportsView.tsx';
+import { PrivacyPolicyPage } from './components/PrivacyPolicyPage.tsx';
 import { EmptyState, HelpDrawer, LoadingRows, StateBanner } from './components/ui.tsx';
 
 const MODULE_ICONS: Record<string, typeof Home> = {
@@ -190,6 +191,7 @@ export default function App() {
   const [searchResults, setSearchResults] = useState<Array<{ type: string; label: string; section: string }>>([]);
 
   const inviteToken = new URLSearchParams(window.location.search).get('convite');
+  const isPrivacyPolicyPage = window.location.pathname === '/politica-de-privacidade';
 
   const checkEnvironment = useCallback(async () => {
     setEnvLoading(true);
@@ -313,6 +315,10 @@ export default function App() {
     }, 250);
     return () => clearTimeout(timer);
   }, [searchQuery, session?.hasCompany]);
+
+  if (isPrivacyPolicyPage) {
+    return <PrivacyPolicyPage />;
+  }
 
   function handleSignOut() {
     setAuthToken(null);
@@ -1135,6 +1141,12 @@ export default function App() {
                 }
               />
             )}
+          <footer className="mt-10 border-t border-slate-200 px-4 py-4 text-center text-xs text-slate-500">
+            <a href="/politica-de-privacidade" className="font-medium text-brand-700 hover:underline">
+              Política de Privacidade
+            </a>
+            {' · '}Versão 1.0
+          </footer>
         </main>
       </div>
 

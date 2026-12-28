@@ -497,7 +497,19 @@ export function HrLifecycleView({
               <input type="email" required value={appEmail} onChange={(e) => setAppEmail(e.target.value)} placeholder="E-mail do candidato" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]" />
               <label className="flex items-start gap-2 text-xs text-slate-700">
                 <input type="checkbox" required checked={appConsent} onChange={(e) => setAppConsent(e.target.checked)} className="mt-0.5" />
-                O candidato deu consentimento explícito para tratamento de dados neste processo de recrutamento.
+                <span>
+                  O candidato deu consentimento explícito para tratamento de dados neste processo de recrutamento e
+                  leu a{' '}
+                  <a
+                    href="/politica-de-privacidade"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-brand-700 hover:underline"
+                  >
+                    Política de Privacidade
+                  </a>
+                  .
+                </span>
               </label>
               <button type="submit" className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg min-h-[40px]">
                 <UserPlus className="w-4 h-4" /> Registar candidatura

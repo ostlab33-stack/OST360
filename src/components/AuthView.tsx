@@ -17,6 +17,7 @@ export function AuthView({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [info, setInfo] = useState<string | null>(null);
@@ -39,7 +40,13 @@ export function AuthView({
           '/api/auth/sign-up/email',
           {
             method: 'POST',
-            body: JSON.stringify({ name, email, password }),
+            body: JSON.stringify({
+              name,
+              email,
+              password,
+              privacyAccepted,
+              privacyVersion: '1.0',
+            }),
           }
         );
         if (res.token) {
@@ -97,6 +104,7 @@ export function AuthView({
               onClick={() => {
                 setMode('signin');
                 setError(null);
+                setPrivacyAccepted(false);
               }}
               className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors min-h-[38px] ${
                 mode === 'signin' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
@@ -109,6 +117,7 @@ export function AuthView({
               onClick={() => {
                 setMode('signup');
                 setError(null);
+                setPrivacyAccepted(false);
               }}
               className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors min-h-[38px] ${
                 mode === 'signup' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
@@ -139,17 +148,41 @@ export function AuthView({
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'signup' && (
-              <label className="block text-xs font-medium text-slate-700">
-                Nome completo
-                <input
-                  type="text"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[44px]"
-                  placeholder="Ex.: Ana Chissano"
-                />
-              </label>
+              <>
+                <label className="block text-xs font-medium text-slate-700">
+                  Nome completo
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[44px]"
+                    placeholder="Ex.: Ana Chissano"
+                  />
+                </label>
+
+                <label className="flex items-start gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    required
+                    checked={privacyAccepted}
+                    onChange={(e) => setPrivacyAccepted(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Li a{' '}
+                    <a
+                      href="/politica-de-privacidade"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-brand-700 hover:underline"
+                    >
+                      Política de Privacidade
+                    </a>
+                    .
+                  </span>
+                </label>
+              </>
             )}
 
             <label className="block text-xs font-medium text-slate-700">
@@ -194,6 +227,13 @@ export function AuthView({
             <ShieldCheck className="w-3.5 h-3.5 text-brand-700" aria-hidden="true" />
             Sessão protegida · Dados isolados por empresa
           </p>
+
+          <footer className="text-center text-xs text-slate-500">
+            <a href="/politica-de-privacidade" className="font-medium text-brand-700 hover:underline">
+              Política de Privacidade
+            </a>
+            {' · '}Versão 1.0
+          </footer>
         </div>
       </div>
     </div>

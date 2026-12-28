@@ -293,6 +293,17 @@ export function SettingsView({
         })}
       </div>
 
+      <div className="text-right">
+        <a
+          href="/politica-de-privacidade"
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs font-semibold text-brand-700 hover:underline"
+        >
+          Consultar Política de Privacidade
+        </a>
+      </div>
+
       {message && (
         <StateBanner tone={message.tone} message={message.text} onDismiss={() => setMessage(null)} />
       )}

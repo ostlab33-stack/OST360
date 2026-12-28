@@ -1,6 +1,7 @@
 import { createPublicKey, verify, type JsonWebKey } from 'node:crypto';
 import { Router } from 'express';
 import { authSignInSchema, authSignUpSchema } from '../../shared/schemas.ts';
+import { getPool } from '../db.ts';
 
 const router = Router();
 
@@ -296,7 +297,11 @@ router.post('/sign-up/email', async (req, res) => {
         'Content-Type': 'application/json',
         Origin: origin,
       },
-      body: JSON.stringify(parsed.data),
+      body: JSON.stringify({
+        name: parsed.data.name,
+        email: parsed.data.email,
+        password: parsed.data.password,
+      }),
     });
     const setCookie = upstream.headers.get('set-cookie');
     const data = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
@@ -305,6 +310,21 @@ router.post('/sign-up/email', async (req, res) => {
         error: (data.message as string) || (data.error as string) || 'Não foi possível criar a conta.',
       });
     }
+
+    const userObject =
+      data.user && typeof data.user === 'object'
+        ? data.user as Record<string, unknown>
+        : null;
+    const authUserId =
+      typeof userObject?.id === 'string'
+        ? userObject.id
+        : null;
+
+    await getPool().query(
+      `INSERT INTO privacy_consents (auth_user_id, email, policy_version, accepted_at)
+       VALUES ($1, $2, $3, now())`,
+      [authUserId, parsed.data.email, parsed.data.privacyVersion]
+    );
 
     let jwt: string | null =
       typeof data.token === 'string' && data.token.split('.').length === 3
