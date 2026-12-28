@@ -262,15 +262,38 @@ export const employeeUpdateSchema = z.object({
 
 export const contractCreateSchema = z.object({
   employee_id: z.string().uuid(),
-  contract_type: z.enum(CONTRACT_TYPES),
+  contract_type: z.enum(['sem_termo', 'prazo_certo', 'prazo_incerto']),
   start_date: dateIso,
   end_date: dateIso.optional().nullable().or(z.literal('')),
-  probation_end_date: dateIso.optional().nullable().or(z.literal('')),
-  probation_in_writing: z.boolean().default(true),
-  weekly_hours: z.number().min(1).max(60).default(48),
+  justification: z.string().trim().max(500).optional().nullable().or(z.literal('')),
+  work_location: z.string().trim().max(180).optional().nullable().or(z.literal('')),
+  salary_periodicity: z.enum(['mensal', 'quinzenal', 'semanal']).default('mensal'),
+  probation_in_writing: z.boolean().default(false),
+  probation_duration_value: z.number().int().min(1).max(180).optional().nullable(),
+  probation_duration_unit: z.enum(['dias', 'meses']).optional().nullable(),
+  weekly_hours: z.number().min(1).max(48).default(48),
   base_salary: z.number().min(0).max(100_000_000),
   renewal_number: z.number().int().min(0).max(20).default(0),
   notes: z.string().trim().max(1000).optional().nullable(),
+}).superRefine((value, ctx) => {
+  if (value.contract_type === 'prazo_certo' && !value.end_date) {
+    ctx.addIssue({ code: 'custom', path: ['end_date'], message: 'Informe a data de fim do contrato a prazo certo.' });
+  }
+  if (value.contract_type !== 'prazo_certo' && value.end_date) {
+    ctx.addIssue({ code: 'custom', path: ['end_date'], message: 'A data de fim só se aplica ao contrato a prazo certo.' });
+  }
+  if (value.end_date && value.end_date <= value.start_date) {
+    ctx.addIssue({ code: 'custom', path: ['end_date'], message: 'A data de fim deve ser posterior à data de início.' });
+  }
+  if (value.contract_type !== 'sem_termo' && !value.justification?.trim()) {
+    ctx.addIssue({ code: 'custom', path: ['justification'], message: 'A justificação é obrigatória nos contratos a prazo.' });
+  }
+  if (value.probation_in_writing && (!value.probation_duration_value || !value.probation_duration_unit)) {
+    ctx.addIssue({ code: 'custom', path: ['probation_duration_value'], message: 'Informe a duração do período probatório.' });
+  }
+  if (!value.probation_in_writing && (value.probation_duration_value || value.probation_duration_unit)) {
+    ctx.addIssue({ code: 'custom', path: ['probation_duration_value'], message: 'A duração só é permitida quando o período probatório está activo.' });
+  }
 });
 
 export const contractAmendmentSchema = z.object({
@@ -412,16 +435,26 @@ export interface ContractRecord {
   id: string;
   employee_id: string;
   employee_name?: string;
+  employee_code?: string;
+  category?: string | null;
   contract_type: ContractType;
   start_date: string;
   end_date: string | null;
   probation_end_date: string | null;
   probation_in_writing: boolean;
+  probation_duration_value?: number | null;
+  probation_duration_unit?: 'dias' | 'meses' | null;
   weekly_hours: string;
   base_salary: string;
   renewal_number: number;
   status: 'active' | 'expired' | 'terminated' | 'renewed';
   notes: string | null;
+  justification?: string | null;
+  work_location?: string | null;
+  salary_periodicity?: 'mensal' | 'quinzenal' | 'semanal';
+  contract_file_id?: string | null;
+  document_name?: string | null;
+  display_status?: 'active' | 'expired' | 'terminated' | 'renewed';
   created_at: string;
 }
 

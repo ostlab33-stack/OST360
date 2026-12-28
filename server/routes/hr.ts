@@ -7,8 +7,6 @@ import { z } from 'zod';
 import {
   attendanceRecordSchema,
   closeAttendanceMonthSchema,
-  contractAmendmentSchema,
-  contractCreateSchema,
   employeeCreateSchema,
   employeeDocumentSchema,
   employeeUpdateSchema,
@@ -23,7 +21,6 @@ import {
   calculateLeaveBalance,
   checkOvertimeLimits,
   diffDaysFromToday,
-  getMaxProbationMonths,
 } from '../../shared/mozambiqueLaborEngine.ts';
 import {
   evaluateSegregationOfDuties,
@@ -1400,135 +1397,6 @@ router.post('/hr/employees/:id/documents', requireTenant, requirePermission('pes
     });
     return r.rows[0];
   });
-  return res.status(201).json(created);
-});
-
-// Contratos
-router.get('/hr/contracts', requireTenant, requirePermission('pessoas', 'can_view'), async (req: AuthenticatedRequest, res) => {
-  const t = req.tenant!;
-  const scope = buildEmployeeScopeSql(t, 1);
-  const rows = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    return (
-      await client.query(
-        `SELECT c.*, e.full_name AS employee_name, e.employee_code
-         FROM employment_contracts c
-         JOIN employees e ON e.id = c.employee_id
-         WHERE ${scope.clause}
-         ORDER BY c.start_date DESC`,
-        scope.params
-      )
-    ).rows;
-  });
-  return res.json(rows);
-});
-
-router.post('/hr/contracts', requireTenant, requirePermission('pessoas', 'can_create'), async (req: AuthenticatedRequest, res) => {
-  const parsed = contractCreateSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
-  const t = req.tenant!;
-  const d = parsed.data;
-
-  const created = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    const empRes = await client.query(`SELECT technical_level FROM employees WHERE id = $1`, [d.employee_id]);
-    const emp = empRes.rows[0];
-    if (!emp) throw new Error('Colaborador não encontrado.');
-
-    let probationEnd: string | null = d.probation_end_date || null;
-    if (!d.probation_in_writing) {
-      probationEnd = null; // Lei 13/2023: presume-se excluido se nao escrito
-    } else if (!probationEnd && d.contract_type === 'sem_termo') {
-      const months = getMaxProbationMonths(emp.technical_level, true);
-      const dt = new Date(d.start_date + 'T00:00:00Z');
-      dt.setUTCMonth(dt.getUTCMonth() + months);
-      probationEnd = dt.toISOString().slice(0, 10);
-    }
-
-    const r = await client.query(
-      `INSERT INTO employment_contracts (
-        company_id, employee_id, contract_type, start_date, end_date,
-        probation_end_date, probation_in_writing, weekly_hours, base_salary,
-        renewal_number, notes, created_by_membership_id
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-      [
-        t.companyId,
-        d.employee_id,
-        d.contract_type,
-        d.start_date,
-        d.end_date || null,
-        probationEnd,
-        d.probation_in_writing,
-        d.weekly_hours,
-        d.base_salary,
-        d.renewal_number,
-        d.notes ?? null,
-        t.membershipId,
-      ]
-    );
-    await writeAuditLog(client, {
-      companyId: t.companyId,
-      actorMembershipId: t.membershipId,
-      actorEmail: t.email,
-      action: 'contract.create',
-      entityType: 'employment_contracts',
-      entityId: r.rows[0].id,
-      after: r.rows[0],
-      ipPrefix: req.ipPrefix,
-      requestId: req.requestId,
-    });
-    return r.rows[0];
-  });
-  return res.status(201).json(created);
-});
-
-router.post('/hr/contracts/:id/amendments', requireTenant, requirePermission('pessoas', 'can_edit'), async (req: AuthenticatedRequest, res) => {
-  const id = req.params.id;
-  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
-  const parsed = contractAmendmentSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
-  const t = req.tenant!;
-  const d = parsed.data;
-
-  const created = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    const cRes = await client.query(`SELECT * FROM employment_contracts WHERE id = $1 FOR UPDATE`, [id]);
-    const contract = cRes.rows[0];
-    if (!contract) return null;
-
-    const aRes = await client.query(
-      `INSERT INTO contract_amendments (company_id, contract_id, amendment_type, effective_date, new_end_date, new_base_salary, summary, created_by_membership_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [t.companyId, id, d.amendment_type, d.effective_date, d.new_end_date || null, d.new_base_salary ?? null, d.summary, t.membershipId]
-    );
-
-    if (d.amendment_type === 'renovacao') {
-      await client.query(
-        `UPDATE employment_contracts SET end_date = COALESCE($2, end_date), renewal_number = renewal_number + 1 WHERE id = $1`,
-        [id, d.new_end_date || null]
-      );
-    }
-    if (d.new_base_salary !== undefined && d.new_base_salary !== null) {
-      await client.query(`UPDATE employment_contracts SET base_salary = $2 WHERE id = $1`, [id, d.new_base_salary]);
-      await client.query(`UPDATE employees SET base_salary = $2 WHERE id = $1`, [contract.employee_id, d.new_base_salary]);
-      await client.query(
-        `INSERT INTO employee_history (company_id, employee_id, effective_date, change_type, previous_salary, new_salary, reason, recorded_by_membership_id)
-         VALUES ($1,$2,$3,'ajuste_salarial',$4,$5,$6,$7)`,
-        [t.companyId, contract.employee_id, d.effective_date, contract.base_salary, d.new_base_salary, d.summary, t.membershipId]
-      );
-    }
-
-    await writeAuditLog(client, {
-      companyId: t.companyId,
-      actorMembershipId: t.membershipId,
-      actorEmail: t.email,
-      action: 'contract.amendment',
-      entityType: 'contract_amendments',
-      entityId: aRes.rows[0].id,
-      after: aRes.rows[0],
-      ipPrefix: req.ipPrefix,
-      requestId: req.requestId,
-    });
-    return aRes.rows[0];
-  });
-  if (!created) return res.status(404).json({ error: 'Contrato não encontrado.' });
   return res.status(201).json(created);
 });
 

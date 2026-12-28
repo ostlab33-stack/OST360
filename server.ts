@@ -13,6 +13,7 @@ import companyRouter from './server/routes/company.ts';
 import usersRouter from './server/routes/users.ts';
 import legalAndAuditRouter from './server/routes/legalAndAudit.ts';
 import hrRouter from './server/routes/hr.ts';
+import contractsRouter from './server/routes/contracts.ts';
 import payrollRouter from './server/routes/payroll.ts';
 import commercialRouter from './server/routes/commercial.ts';
 import financeRouter from './server/routes/finance.ts';
@@ -149,6 +150,7 @@ export async function createApp({ includeFrontend = true }: { includeFrontend?: 
   app.use('/api', companyRouter);
   app.use('/api', usersRouter);
   app.use('/api', legalAndAuditRouter);
+  app.use('/api', contractsRouter);
   app.use('/api', hrRouter);
   app.use('/api', payrollRouter);
   app.use('/api', commercialRouter);

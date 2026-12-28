@@ -42,6 +42,7 @@ export interface Company {
   city: string | null;
   phone: string | null;
   email: string | null;
+  incorporation_date?: string | null;
   logo_file_id: string | null;
   tax_regime: TaxRegime;
   ispc_activity_type: IspcActivityType | null;

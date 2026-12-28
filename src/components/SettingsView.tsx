@@ -194,6 +194,7 @@ export function SettingsView({
           city: company.city,
           phone: company.phone,
           email: company.email ?? '',
+          incorporation_date: company.incorporation_date ?? '',
           tax_regime: company.tax_regime,
           ispc_activity_type: company.tax_regime === 'ispc' ? company.ispc_activity_type : null,
           accounting_standard: company.accounting_standard,
@@ -351,6 +352,15 @@ export function SettingsView({
                     value={company.nuel ?? ''}
                     onChange={(e) => setCompany({ ...company, nuel: e.target.value })}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono min-h-[42px]"
+                  />
+                </label>
+                <label className="block text-xs font-medium text-slate-700">
+                  Data legal de constituição
+                  <input
+                    type="date"
+                    value={company.incorporation_date ?? ''}
+                    onChange={(e) => setCompany({ ...company, incorporation_date: e.target.value || null })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[42px]"
                   />
                 </label>
                 <label className="block text-xs font-medium text-slate-700">

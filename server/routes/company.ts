@@ -239,6 +239,7 @@ router.patch('/company', requireTenant, requirePermission('definicoes', 'can_edi
         city: d.city,
         phone: d.phone,
         email: d.email === '' ? null : d.email,
+        incorporation_date: d.incorporation_date === '' ? null : d.incorporation_date,
         tax_regime: d.tax_regime,
         ispc_activity_type: d.ispc_activity_type,
         ispc_start_date: d.ispc_start_date === '' ? null : d.ispc_start_date,

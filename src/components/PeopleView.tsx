@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Briefcase, Calculator, CalendarDays, Clock, FileText, Lock, Target, Upload, UserCheck, Users, UserX } from 'lucide-react';
+import { Bell, Briefcase, Calculator, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, Eye, FilePlus2, FileText, Lock, Paperclip, Pencil, Plus, Search, Target, Upload, UserCheck, Users, UserX, X } from 'lucide-react';
 import {
   ATTENDANCE_STATUSES,
   ATTENDANCE_STATUS_LABELS,
@@ -24,6 +24,13 @@ import {
   type TechnicalLevel,
 } from '../../shared/hrSchemas.ts';
 import { MOZAMBIQUE_PROVINCES } from '../../shared/constants.ts';
+import {
+  calculateProbationEndDate,
+  daysBetween,
+  formatMaputoDate,
+  getProbationMaximum,
+  maputoToday,
+} from '../../shared/contractRules.ts';
 import type { CalculationExplanation, SessionContext } from '../../shared/types.ts';
 import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import { apiRequest, downloadProtectedFile } from '../lib/api.ts';
@@ -108,6 +115,62 @@ interface EmployeeLookups {
   users: Array<{ id: string; full_name: string; email: string }>;
 }
 
+interface ContractEmployeeOption {
+  id: string;
+  employee_code: string;
+  full_name: string;
+  technical_level: TechnicalLevel;
+  professional_category: string | null;
+  base_salary: string;
+}
+
+interface ContractIndicators {
+  active: number;
+  ending_30: number;
+  probation: number;
+  without_document: number;
+}
+
+interface ContractAlertRecord {
+  id: string;
+  contract_id: string;
+  alert_type: string;
+  due_date: string;
+  event_date: string;
+  status: 'por_tratar' | 'resolvido';
+  employee_name: string;
+  employee_code: string;
+  contract_type: ContractType;
+  title: string;
+  severity: 'urgente' | 'atencao' | 'informativo';
+}
+
+interface ContractImportPreview {
+  validRows: Array<{
+    rowNumber: number;
+    employeeCode: string;
+    employeeName: string;
+    action: 'criar_contrato' | 'anexar_documento';
+    contractType: string | null;
+    documentName: string | null;
+  }>;
+  errors: Array<{ rowNumber: number; message: string }>;
+  contractCount: number;
+  documentCount: number;
+}
+
+const CONTRACT_FILTERS_EMPTY = {
+  search: '',
+  contractType: '',
+  startFrom: '',
+  startTo: '',
+  endFrom: '',
+  endTo: '',
+  status: '',
+  document: '',
+  state: '',
+};
+
 const EMPTY_EMPLOYEE_FORM: EmployeeFormState = {
   employee_code: '',
   full_name: '',
@@ -159,6 +222,21 @@ function maskSensitive(value: string | null | undefined): string {
   const normalized = value.replace(/\s+/g, '');
   if (normalized.length <= 4) return '••••';
   return `••••${normalized.slice(-4)}`;
+}
+
+async function validateContractDocumentInBrowser(file: File): Promise<File> {
+  if (file.size === 0 || file.size > 1024 * 1024) {
+    throw new Error('O documento deve ter conteúdo e não pode exceder 1 MB.');
+  }
+  const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  let mimeType: string | null = null;
+  if (String.fromCharCode(...bytes.slice(0, 5)) === '%PDF-') mimeType = 'application/pdf';
+  if (bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value)) {
+    mimeType = 'image/png';
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) mimeType = 'image/jpeg';
+  if (!mimeType) throw new Error('O ficheiro não é um PDF, JPG ou PNG válido.');
+  return file.type === mimeType ? file : new File([file], file.name, { type: mimeType });
 }
 
 function FormField({
@@ -515,13 +593,55 @@ export function PeopleView({
 
   // Contratos
   const [contracts, setContracts] = useState<ContractRecord[]>([]);
+  const [contractTotal, setContractTotal] = useState(0);
+  const [contractPage, setContractPage] = useState(1);
+  const [contractIndicators, setContractIndicators] = useState<ContractIndicators>({
+    active: 0,
+    ending_30: 0,
+    probation: 0,
+    without_document: 0,
+  });
+  const [contractFilters, setContractFilters] = useState(CONTRACT_FILTERS_EMPTY);
+  const [contractEmployees, setContractEmployees] = useState<ContractEmployeeOption[]>([]);
+  const [contractEmployeeSearch, setContractEmployeeSearch] = useState('');
+  const [contractAlerts, setContractAlerts] = useState<ContractAlertRecord[]>([]);
+  const [contractAlertsCount, setContractAlertsCount] = useState(0);
+  const [contractAlertsOpen, setContractAlertsOpen] = useState(false);
+  const [showResolvedContractAlerts, setShowResolvedContractAlerts] = useState(false);
+  const [contractDrawerOpen, setContractDrawerOpen] = useState(false);
+  const [contractEditingId, setContractEditingId] = useState<string | null>(null);
+  const [contractSaving, setContractSaving] = useState(false);
+  const [contractDocumentBusy, setContractDocumentBusy] = useState(false);
+  const [contractPhysicalOpen, setContractPhysicalOpen] = useState(false);
+  const [contractPhysicalSearch, setContractPhysicalSearch] = useState('');
+  const [contractPhysicalOptions, setContractPhysicalOptions] = useState<Array<{
+    id: string;
+    employee_name: string;
+    employee_code: string;
+    contract_type: ContractType;
+  }>>([]);
+  const [contractPhysicalTargetId, setContractPhysicalTargetId] = useState('');
+  const [contractTerminationTarget, setContractTerminationTarget] = useState<ContractRecord | null>(null);
+  const [contractTerminationForm, setContractTerminationForm] = useState({
+    termination_date: maputoToday(),
+    reason: '',
+  });
+  const [massImportOpen, setMassImportOpen] = useState(false);
+  const [massSpreadsheet, setMassSpreadsheet] = useState<File | null>(null);
+  const [massArchive, setMassArchive] = useState<File | null>(null);
+  const [massPreview, setMassPreview] = useState<ContractImportPreview | null>(null);
+  const [massBusy, setMassBusy] = useState(false);
   const [contractForm, setContractForm] = useState({
     employee_id: '',
-    contract_type: 'prazo_certo' as ContractType,
-    start_date: new Date().toISOString().slice(0, 10),
+    contract_type: 'prazo_certo' as 'sem_termo' | 'prazo_certo' | 'prazo_incerto',
+    start_date: maputoToday(),
     end_date: '',
-    probation_end_date: '',
-    probation_in_writing: true,
+    justification: '',
+    work_location: '',
+    salary_periodicity: 'mensal' as 'mensal' | 'quinzenal' | 'semanal',
+    probation_in_writing: false,
+    probation_duration_value: '',
+    probation_duration_unit: 'dias' as 'dias' | 'meses',
     weekly_hours: '48',
     base_salary: '',
     notes: '',
@@ -529,7 +649,7 @@ export function PeopleView({
   const [amendContractId, setAmendContractId] = useState<string | null>(null);
   const [amendForm, setAmendForm] = useState({
     amendment_type: 'renovacao' as 'renovacao' | 'adenda' | 'ajuste_salarial' | 'alteracao_cargo',
-    effective_date: new Date().toISOString().slice(0, 10),
+    effective_date: maputoToday(),
     new_end_date: '',
     new_base_salary: '',
     summary: '',
@@ -589,17 +709,65 @@ export function PeopleView({
     setLookups(await apiRequest<EmployeeLookups>('/api/hr/lookups'));
   }, []);
 
+  const loadContracts = useCallback(async () => {
+    const query = new URLSearchParams({
+      page: String(contractPage),
+      pageSize: '25',
+      ...contractFilters,
+    });
+    const [pageData, alertData, pendingAlertData] = await Promise.all([
+      apiRequest<{
+        items: ContractRecord[];
+        total: number;
+        indicators: ContractIndicators;
+      }>(`/api/hr/contracts?${query.toString()}`),
+      apiRequest<{ alerts: ContractAlertRecord[]; pendingCount?: number }>(
+        `/api/hr/contracts/alerts${showResolvedContractAlerts ? '?status=resolvido' : ''}`
+      ),
+      showResolvedContractAlerts
+        ? apiRequest<{ alerts: ContractAlertRecord[]; pendingCount?: number }>('/api/hr/contracts/alerts')
+        : Promise.resolve(null),
+    ]);
+    setContracts(pageData.items);
+    setContractTotal(pageData.total);
+    setContractIndicators(pageData.indicators);
+    setContractAlerts(alertData.alerts);
+    setContractAlertsCount(
+      pendingAlertData?.pendingCount ?? alertData.pendingCount ?? 0
+    );
+  }, [contractFilters, contractPage, showResolvedContractAlerts]);
+
+  const loadContractEmployees = useCallback(async (search: string) => {
+    const query = new URLSearchParams();
+    if (search.trim()) query.set('search', search.trim());
+    const results = await apiRequest<ContractEmployeeOption[]>(
+      `/api/hr/contracts/employees${query.size ? `?${query.toString()}` : ''}`
+    );
+    setContractEmployees(results);
+  }, []);
+
+  const loadContractPhysicalOptions = useCallback(async (search: string) => {
+    const query = new URLSearchParams();
+    if (search.trim()) query.set('search', search.trim());
+    const results = await apiRequest<typeof contractPhysicalOptions>(
+      `/api/hr/contracts/options${query.size ? `?${query.toString()}` : ''}`
+    );
+    setContractPhysicalOptions(results);
+  }, []);
+
   const loadTab = useCallback(async (tab: PeopleTab) => {
     setLoading(true);
     setMessage(null);
     try {
+      if (tab === 'contratos') {
+        await loadContracts();
+        return;
+      }
       await loadEmployees();
       if (tab === 'colaboradores') {
         await loadLookups();
       }
-      if (tab === 'contratos') {
-        setContracts(await apiRequest<ContractRecord[]>('/api/hr/contracts'));
-      } else if (tab === 'assiduidade') {
+      if (tab === 'assiduidade') {
         const [att, sh] = await Promise.all([
           apiRequest<{
             closed: typeof attendanceClosed;
@@ -627,7 +795,7 @@ export function PeopleView({
     } finally {
       setLoading(false);
     }
-  }, [loadEmployees, loadLookups, month]);
+  }, [loadContracts, loadEmployees, loadLookups, month]);
 
   async function previewEmployeeImport(file: File) {
     setEmployeeImportLoading(true);
@@ -690,6 +858,201 @@ export function PeopleView({
   useEffect(() => {
     void loadTab(activeTab);
   }, [activeTab, loadTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'contratos' || !contractDrawerOpen) return;
+    const timer = window.setTimeout(() => {
+      void loadContractEmployees(contractEmployeeSearch).catch((err) => {
+        setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao procurar colaboradores.' });
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, contractDrawerOpen, contractEmployeeSearch, loadContractEmployees]);
+
+  useEffect(() => {
+    if (activeTab !== 'contratos' || !contractPhysicalOpen) return;
+    const timer = window.setTimeout(() => {
+      void loadContractPhysicalOptions(contractPhysicalSearch).catch((err) => {
+        setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao procurar contratos.' });
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, contractPhysicalOpen, contractPhysicalSearch, loadContractPhysicalOptions]);
+
+  function openContractForm(contract?: ContractRecord) {
+    if (contract && !['sem_termo', 'prazo_certo', 'prazo_incerto'].includes(contract.contract_type)) {
+      setMessage({ tone: 'error', text: 'Este registo pertence a uma modalidade antiga e não pode ser alterado neste formulário.' });
+      return;
+    }
+    setContractEditingId(contract?.id ?? null);
+    setContractForm(contract ? {
+      employee_id: contract.employee_id,
+      contract_type: contract.contract_type === 'prazo_certo' || contract.contract_type === 'prazo_incerto'
+        ? contract.contract_type
+        : 'sem_termo',
+      start_date: String(contract.start_date).slice(0, 10),
+      end_date: contract.end_date ? String(contract.end_date).slice(0, 10) : '',
+      justification: contract.justification ?? '',
+      work_location: contract.work_location ?? '',
+      salary_periodicity: contract.salary_periodicity ?? 'mensal',
+      probation_in_writing: contract.probation_in_writing,
+      probation_duration_value: contract.probation_duration_value ? String(contract.probation_duration_value) : '',
+      probation_duration_unit: contract.probation_duration_unit ?? 'dias',
+      weekly_hours: String(contract.weekly_hours),
+      base_salary: String(contract.base_salary),
+      notes: contract.notes ?? '',
+    } : {
+      employee_id: '',
+      contract_type: 'prazo_certo',
+      start_date: maputoToday(),
+      end_date: '',
+      justification: '',
+      work_location: '',
+      salary_periodicity: 'mensal',
+      probation_in_writing: false,
+      probation_duration_value: '',
+      probation_duration_unit: 'dias',
+      weekly_hours: '48',
+      base_salary: '',
+      notes: '',
+    });
+    setContractEmployeeSearch(contract ? `${contract.employee_name ?? ''} ${contract.employee_code ?? ''}`.trim() : '');
+    setContractDrawerOpen(true);
+  }
+
+  async function saveContract(e: FormEvent) {
+    e.preventDefault();
+    setContractSaving(true);
+    setMessage(null);
+    try {
+      const payload = {
+        ...contractForm,
+        end_date: contractForm.contract_type === 'prazo_certo' ? contractForm.end_date || null : null,
+        weekly_hours: Number(contractForm.weekly_hours),
+        base_salary: Number(contractForm.base_salary),
+        probation_duration_value: contractForm.probation_in_writing
+          ? Number(contractForm.probation_duration_value)
+          : null,
+        probation_duration_unit: contractForm.probation_in_writing
+          ? contractForm.probation_duration_unit
+          : null,
+      };
+      await apiRequest(
+        contractEditingId ? `/api/hr/contracts/${contractEditingId}` : '/api/hr/contracts',
+        {
+          method: contractEditingId ? 'PATCH' : 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      setContractDrawerOpen(false);
+      setMessage({ tone: 'success', text: contractEditingId ? 'Contrato actualizado.' : 'Contrato criado.' });
+      await loadTab('contratos');
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível gravar o contrato.' });
+    } finally {
+      setContractSaving(false);
+    }
+  }
+
+  async function uploadContractDocument(contractId: string, file: File | null): Promise<boolean> {
+    if (!file) return false;
+    setContractDocumentBusy(true);
+    setMessage(null);
+    try {
+      const validatedFile = await validateContractDocumentInBrowser(file);
+      const formData = new FormData();
+      formData.append('file', validatedFile);
+      await apiRequest(`/api/hr/contracts/${contractId}/document`, { method: 'POST', body: formData });
+      setMessage({ tone: 'success', text: 'Documento do contrato anexado.' });
+      await loadTab('contratos');
+      return true;
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível anexar o documento.' });
+      return false;
+    } finally {
+      setContractDocumentBusy(false);
+    }
+  }
+
+  async function previewContractImport() {
+    if (!massSpreadsheet && !massArchive) {
+      setMessage({ tone: 'error', text: 'Seleccione o modelo Excel, um ZIP de documentos ou ambos.' });
+      return;
+    }
+    setMassBusy(true);
+    setMassPreview(null);
+    setMessage(null);
+    try {
+      const formData = new FormData();
+      if (massSpreadsheet) formData.append('spreadsheet', massSpreadsheet);
+      if (massArchive) formData.append('archive', massArchive);
+      const result = await apiRequest<ContractImportPreview>('/api/hr/contracts/import-preview', {
+        method: 'POST',
+        body: formData,
+      });
+      setMassPreview(result);
+      setMessage({
+        tone: result.errors.length ? 'warning' : 'success',
+        text: `${result.contractCount} contrato(s) e ${result.documentCount} documento(s) prontos para revisão.`,
+      });
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível pré-visualizar os ficheiros.' });
+    } finally {
+      setMassBusy(false);
+    }
+  }
+
+  async function commitContractImport() {
+    if (!massPreview || massPreview.errors.length > 0) return;
+    setMassBusy(true);
+    setMessage(null);
+    try {
+      const formData = new FormData();
+      if (massSpreadsheet) formData.append('spreadsheet', massSpreadsheet);
+      if (massArchive) formData.append('archive', massArchive);
+      const result = await apiRequest<{ contractsCreated: number; documentsAttached: number }>(
+        '/api/hr/contracts/import-commit',
+        { method: 'POST', body: formData }
+      );
+      setMassImportOpen(false);
+      setMassSpreadsheet(null);
+      setMassArchive(null);
+      setMassPreview(null);
+      setMessage({
+        tone: 'success',
+        text: `${result.contractsCreated} contrato(s) e ${result.documentsAttached} documento(s) gravados.`,
+      });
+      await loadTab('contratos');
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível confirmar a importação.' });
+    } finally {
+      setMassBusy(false);
+    }
+  }
+
+  async function changeContractAlertStatus(alert: ContractAlertRecord, status: 'por_tratar' | 'resolvido') {
+    try {
+      await apiRequest(`/api/hr/contracts/alerts/${alert.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      await loadContracts();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível actualizar o alerta.' });
+    }
+  }
+
+  async function openContractDocument(contract: ContractRecord) {
+    if (!contract.contract_file_id) return;
+    try {
+      await downloadProtectedFile(
+        `/api/files/${contract.contract_file_id}`,
+        contract.document_name ?? `contrato-${contract.employee_code ?? contract.id}.pdf`
+      );
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível abrir o documento.' });
+    }
+  }
 
   async function openEmployeeDetail(id: string) {
     setSelectedEmpId(id);
@@ -837,6 +1200,30 @@ export function PeopleView({
       dependents: detail.dependents.map((item) => ({ ...item, birth_date: item.birth_date ?? '' })),
     });
   }
+
+  const selectedContractEmployee = contractEmployees.find((employee) => employee.id === contractForm.employee_id);
+  const contractPageSize = 25;
+  const contractPageCount = Math.max(1, Math.ceil(contractTotal / contractPageSize));
+  const selectedProbationMaximum = selectedContractEmployee
+    ? getProbationMaximum({
+      contractType: contractForm.contract_type,
+      technicalLevel: selectedContractEmployee.technical_level,
+      startDate: contractForm.start_date,
+      endDate: contractForm.end_date || null,
+    })
+    : null;
+  const probationEndPreview = (() => {
+    if (!contractForm.probation_in_writing || !contractForm.probation_duration_value) return null;
+    try {
+      return calculateProbationEndDate(
+        contractForm.start_date,
+        Number(contractForm.probation_duration_value),
+        contractForm.probation_duration_unit
+      );
+    } catch {
+      return null;
+    }
+  })();
 
   return (
     <div className="space-y-6">
@@ -1195,119 +1582,363 @@ export function PeopleView({
             </div>
           )}
 
-          {/* M2. CONTRATOS */}
+          {/* Contratos */}
           {activeTab === 'contratos' && (
-            <div className="space-y-6">
-              <SectionHeader
-                title="Contratos, adendas e renovações"
-                subtitle="Período probatório presume-se excluído se não estiver por escrito (Lei 13/2023 · Por confirmar)."
-              />
-              {perms?.can_create && employees.length > 0 && (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    try {
-                      await apiRequest('/api/hr/contracts', {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          ...contractForm,
-                          weekly_hours: Number(contractForm.weekly_hours) || 48,
-                          base_salary: Number(contractForm.base_salary) || 0,
-                          end_date: contractForm.end_date || null,
-                          probation_end_date: contractForm.probation_end_date || null,
-                        }),
-                      });
-                      setMessage({ tone: 'success', text: 'Contrato criado com sucesso.' });
-                      void loadTab('contratos');
-                    } catch (err) {
-                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao criar contrato.' });
-                    }
-                  }}
-                  className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
-                >
-                  <select required value={contractForm.employee_id} onChange={(e) => setContractForm({ ...contractForm, employee_id: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px]">
-                    <option value="">Seleccione o colaborador</option>
-                    {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name}</option>)}
-                  </select>
-                  <select value={contractForm.contract_type} onChange={(e) => setContractForm({ ...contractForm, contract_type: e.target.value as ContractType })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px]">
-                    {CONTRACT_TYPES.map((t) => <option key={t} value={t}>{CONTRACT_TYPE_LABELS[t]}</option>)}
-                  </select>
-                  <input required type="date" title="Início" value={contractForm.start_date} onChange={(e) => setContractForm({ ...contractForm, start_date: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                  <input type="date" title="Fim (se aplicável)" value={contractForm.end_date} onChange={(e) => setContractForm({ ...contractForm, end_date: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                  <input type="date" title="Fim do probatório" value={contractForm.probation_end_date} onChange={(e) => setContractForm({ ...contractForm, probation_end_date: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                  <input required type="number" step="0.01" placeholder="Salário base (MT)" value={contractForm.base_salary} onChange={(e) => setContractForm({ ...contractForm, base_salary: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                  <input required type="number" min="1" max="60" step="0.5" placeholder="Horas semanais" value={contractForm.weekly_hours} onChange={(e) => setContractForm({ ...contractForm, weekly_hours: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono min-h-[40px]" />
-                  <input placeholder="Observações" value={contractForm.notes} onChange={(e) => setContractForm({ ...contractForm, notes: e.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 text-xs min-h-[40px] md:col-span-2" />
-                  <label className="flex items-center gap-2 text-xs text-slate-700 min-h-[40px] md:col-span-2">
-                    <input type="checkbox" checked={contractForm.probation_in_writing} onChange={(e) => setContractForm({ ...contractForm, probation_in_writing: e.target.checked })} />
-                    Período probatório reduzido a escrito
-                  </label>
-                  <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">Criar contrato</button>
-                </form>
-              )}
+            <section className="space-y-5">
+              <SectionHeader title="Contratos" subtitle="Registe contratos, acompanhe prazos e trate os alertas da sua equipa." />
 
-              {contracts.length === 0 ? (
-                <EmptyState title="Sem contratos registados" description="Registe os contratos dos seus colaboradores para acompanhar probatório e renovações." />
+              <div className="flex flex-wrap items-center gap-2">
+                {perms?.can_create && (
+                  <>
+                    <button type="button" onClick={() => openContractForm()} className="inline-flex items-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-800">
+                      <Plus className="h-4 w-4" /> Novo contrato
+                    </button>
+                    <button type="button" onClick={() => setMassImportOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                      <Upload className="h-4 w-4" /> Importar em massa
+                    </button>
+                  </>
+                )}
+                {perms?.can_edit && <button type="button" onClick={() => { setContractPhysicalOpen(true); setContractPhysicalSearch(''); setContractPhysicalTargetId(''); }} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                  <Paperclip className="h-4 w-4" /> Carregar contrato físico
+                </button>}
+                <button type="button" onClick={() => setContractAlertsOpen((open) => !open)} className="relative ml-auto inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700">
+                  <Bell className="h-4 w-4" /> Alertas
+                  {contractAlertsCount > 0 && (
+                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] text-white">
+                      {contractAlertsCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                {[
+                  { key: 'active', label: 'Activos', value: contractIndicators.active, icon: Briefcase, state: 'ativos' },
+                  { key: 'ending', label: 'A terminar em 30 dias', value: contractIndicators.ending_30, icon: Clock, state: 'terminam_30_dias' },
+                  { key: 'probation', label: 'Em período probatório', value: contractIndicators.probation, icon: UserCheck, state: 'probatorio' },
+                  { key: 'missing', label: 'Sem documento', value: contractIndicators.without_document, icon: FileText, state: 'sem_documento' },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button key={item.key} type="button" onClick={() => { setContractFilters({ ...CONTRACT_FILTERS_EMPTY, state: item.state }); setContractPage(1); }} className="rounded-xl border border-slate-200 bg-white p-4 text-left transition hover:border-brand-300 hover:shadow-sm">
+                      <span className="flex items-center justify-between text-xs font-medium text-slate-500">{item.label}<Icon className="h-4 w-4 text-brand-700" /></span>
+                      <span className="mt-2 block text-2xl font-semibold text-slate-900">{item.value}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-white p-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-9">
+                  <label className="relative xl:col-span-2">
+                    <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                    <input value={contractFilters.search} onChange={(event) => { setContractFilters({ ...contractFilters, search: event.target.value }); setContractPage(1); }} placeholder="Pesquisar colaborador ou código" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" />
+                  </label>
+                  <select value={contractFilters.contractType} onChange={(event) => { setContractFilters({ ...contractFilters, contractType: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                    <option value="">Todos os tipos</option>
+                    {CONTRACT_TYPES.map((type) => <option key={type} value={type}>{CONTRACT_TYPE_LABELS[type]}</option>)}
+                  </select>
+                  <input aria-label="Início desde" type="date" value={contractFilters.startFrom} onChange={(event) => { setContractFilters({ ...contractFilters, startFrom: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                  <input aria-label="Início até" type="date" value={contractFilters.startTo} onChange={(event) => { setContractFilters({ ...contractFilters, startTo: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                  <input aria-label="Fim desde" type="date" value={contractFilters.endFrom} onChange={(event) => { setContractFilters({ ...contractFilters, endFrom: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                  <input aria-label="Fim até" type="date" value={contractFilters.endTo} onChange={(event) => { setContractFilters({ ...contractFilters, endTo: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                  <select value={contractFilters.status} onChange={(event) => { setContractFilters({ ...contractFilters, status: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                    <option value="">Todos os estados</option><option value="active">Activo</option><option value="expired">Terminado</option><option value="terminated">Cessado</option><option value="renewed">Renovado</option>
+                  </select>
+                  <select value={contractFilters.document} onChange={(event) => { setContractFilters({ ...contractFilters, document: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                    <option value="">Com e sem documento</option><option value="sem_documento">Sem documento</option><option value="com_documento">Com documento</option>
+                  </select>
+                </div>
+                {contractFilters.state && (
+                  <button type="button" onClick={() => { setContractFilters(CONTRACT_FILTERS_EMPTY); setContractPage(1); }} className="mt-2 text-xs font-medium text-brand-700 hover:underline">Limpar filtro rápido</button>
+                )}
+              </div>
+
+              {loading ? <LoadingRows rows={5} /> : contracts.length === 0 ? (
+                <EmptyState title="Sem contratos para mostrar" description="Altere os filtros ou registe um contrato para começar." />
               ) : (
-                <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                      <tr><th className="px-4 py-2.5">Colaborador</th><th className="px-4 py-2.5">Tipo</th><th className="px-4 py-2.5">Início</th><th className="px-4 py-2.5">Termo</th><th className="px-4 py-2.5">Probatório</th><th className="px-4 py-2.5 text-right">Salário</th><th className="px-4 py-2.5 text-right">Acção</th></tr>
+                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                  <table className="w-full min-w-[1050px] text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                      <tr>
+                        <th className="px-4 py-3">Colaborador</th><th className="px-4 py-3">Tipo</th><th className="px-4 py-3">Início</th><th className="px-4 py-3">Fim</th><th className="px-4 py-3">Estado</th><th className="px-4 py-3">Documento</th><th className="px-4 py-3 text-right">Acções</th>
+                      </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {contracts.map((c) => (
-                        <tr key={c.id}>
-                          <td className="px-4 py-2.5 font-medium text-slate-900">{c.employee_name}</td>
-                          <td className="px-4 py-2.5">{CONTRACT_TYPE_LABELS[c.contract_type]} (R{c.renewal_number})</td>
-                          <td className="px-4 py-2.5 font-mono">{formatDateMz(c.start_date)}</td>
-                          <td className="px-4 py-2.5 font-mono">{formatDateMz(c.end_date)}</td>
-                          <td className="px-4 py-2.5 font-mono">{c.probation_end_date ? formatDateMz(c.probation_end_date) : 'Excluído'}</td>
-                          <td className="px-4 py-2.5 text-right font-mono tabular-nums">{formatMzn(c.base_salary)}</td>
-                          <td className="px-4 py-2.5 text-right">
-                            <button type="button" onClick={() => setAmendContractId(c.id)} className="text-brand-700 font-medium hover:underline mr-3">Adenda / Renovar</button>
-                            <button type="button" onClick={() => window.print()} className="text-slate-600 hover:underline">PDF</button>
-                          </td>
-                        </tr>
-                      ))}
+                      {contracts.map((contract) => {
+                        const today = maputoToday();
+                        const daysToEnd = contract.end_date ? daysBetween(today, String(contract.end_date).slice(0, 10)) : null;
+                        const inProbation = contract.probation_end_date && contract.start_date <= today && contract.probation_end_date >= today;
+                        const statusText = contract.status !== 'active'
+                          ? ({ expired: 'Terminado', terminated: 'Cessado', renewed: 'Renovado' } as const)[contract.status]
+                          : inProbation ? 'Em período probatório'
+                            : daysToEnd !== null && daysToEnd < 0 ? 'Vencido'
+                              : daysToEnd !== null && daysToEnd <= 30 ? 'A terminar'
+                                : 'Activo';
+                        const managedType = ['sem_termo', 'prazo_certo', 'prazo_incerto'].includes(contract.contract_type);
+                        return (
+                          <tr key={contract.id} className="hover:bg-slate-50/70">
+                            <td className="px-4 py-3"><span className="block font-semibold text-slate-900">{contract.employee_name}</span><span className="text-slate-500">{contract.employee_code}</span></td>
+                            <td className="px-4 py-3">{CONTRACT_TYPE_LABELS[contract.contract_type]}{contract.renewal_number ? ` · Renovação ${contract.renewal_number}` : ''}</td>
+                            <td className="px-4 py-3 font-mono">{formatMaputoDate(String(contract.start_date).slice(0, 10))}</td>
+                            <td className="px-4 py-3 font-mono">{contract.end_date ? formatMaputoDate(String(contract.end_date).slice(0, 10)) : 'Sem termo'}</td>
+                            <td className="px-4 py-3"><span className={`inline-flex rounded-full px-2 py-1 font-medium ${statusText === 'Vencido' || statusText === 'Cessado' ? 'bg-rose-50 text-rose-700' : statusText.includes('terminar') || statusText.includes('probatório') ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>{statusText}</span></td>
+                            <td className="px-4 py-3">
+                              {contract.contract_file_id ? <button type="button" onClick={() => void openContractDocument(contract)} className="inline-flex items-center gap-1 font-medium text-brand-700 hover:underline"><Eye className="h-3.5 w-3.5" /> Ver</button> : <span className="text-slate-500">Em falta</span>}
+                              {perms?.can_edit && <label className="ml-3 cursor-pointer font-medium text-slate-700 hover:underline">{contract.contract_file_id ? 'Substituir' : 'Anexar'}<input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" className="sr-only" disabled={contractDocumentBusy} onChange={(event) => { const file = event.currentTarget.files?.[0] ?? null; event.currentTarget.value = ''; void uploadContractDocument(contract.id, file); }} /></label>}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              {perms?.can_edit && managedType && <button type="button" title="Editar contrato" onClick={() => openContractForm(contract)} className="mr-2 rounded p-1.5 text-slate-600 hover:bg-slate-100"><Pencil className="h-4 w-4" /></button>}
+                              {perms?.can_edit && contract.status === 'active' && contract.contract_type === 'prazo_certo' && <button type="button" onClick={() => { setAmendContractId(contract.id); setAmendForm({ ...amendForm, amendment_type: 'renovacao', effective_date: maputoToday(), new_end_date: '', new_base_salary: '', summary: '' }); }} className="mr-2 text-brand-700 hover:underline">Renovar</button>}
+                              {perms?.can_edit && contract.status === 'active' && <button type="button" onClick={() => { setContractTerminationTarget(contract); setContractTerminationForm({ termination_date: maputoToday(), reason: '' }); }} className="text-rose-700 hover:underline">Terminar</button>}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               )}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <span>{contractTotal} contrato(s) · Página {contractPage} de {contractPageCount}</span>
+                <div className="flex gap-2">
+                  <button type="button" disabled={contractPage <= 1} onClick={() => setContractPage((page) => page - 1)} className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40"><ChevronLeft className="h-3.5 w-3.5" /> Anterior</button>
+                  <button type="button" disabled={contractPage >= contractPageCount} onClick={() => setContractPage((page) => page + 1)} className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40">Seguinte <ChevronRight className="h-3.5 w-3.5" /></button>
+                </div>
+              </div>
+
+              {contractAlertsOpen && (
+                <div className="rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-slate-900">{showResolvedContractAlerts ? 'Alertas resolvidos' : 'Alertas por tratar'}</h3>
+                    <button type="button" onClick={() => setShowResolvedContractAlerts((show) => !show)} className="text-xs font-medium text-brand-700 hover:underline">
+                      {showResolvedContractAlerts ? 'Ver por tratar' : 'Ver resolvidos'}
+                    </button>
+                  </div>
+                  {contractAlerts.length === 0 ? <p className="text-sm text-slate-500">{showResolvedContractAlerts ? 'Não há alertas resolvidos.' : 'Não há alertas por tratar.'}</p> : (
+                    <ul className="divide-y divide-slate-100">
+                      {contractAlerts.map((alert) => (
+                        <li key={alert.id} className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center">
+                          <a href="#contratos" onClick={() => { setContractAlertsOpen(false); setContractFilters({ ...CONTRACT_FILTERS_EMPTY, search: alert.employee_code }); }} className="min-w-0 flex-1">
+                            <span className={`mr-2 rounded-full px-2 py-1 text-[10px] font-semibold ${alert.severity === 'urgente' ? 'bg-rose-100 text-rose-700' : alert.severity === 'atencao' ? 'bg-amber-100 text-amber-700' : 'bg-sky-100 text-sky-700'}`}>{alert.severity === 'atencao' ? 'Atenção' : alert.severity === 'urgente' ? 'Urgente' : 'Informativo'}</span>
+                            <span className="font-medium text-slate-900">{alert.title}</span><span className="ml-2 text-slate-500">{alert.employee_name} · {formatMaputoDate(alert.due_date)}</span>
+                          </a>
+                          {perms?.can_edit && <button type="button" onClick={() => void changeContractAlertStatus(alert, alert.status === 'resolvido' ? 'por_tratar' : 'resolvido')} className="shrink-0 rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700">{alert.status === 'resolvido' ? 'Reabrir' : 'Marcar resolvido'}</button>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
 
               {amendContractId && (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
+                <form onSubmit={async (event) => {
+                  event.preventDefault();
+                  try {
                     await apiRequest(`/api/hr/contracts/${amendContractId}/amendments`, {
                       method: 'POST',
-                      body: JSON.stringify({
-                        ...amendForm,
-                        new_end_date: amendForm.new_end_date || null,
-                        new_base_salary: amendForm.new_base_salary ? Number(amendForm.new_base_salary) : null,
-                      }),
+                      body: JSON.stringify({ ...amendForm, new_end_date: amendForm.new_end_date || null, new_base_salary: amendForm.new_base_salary ? Number(amendForm.new_base_salary) : null }),
                     });
                     setAmendContractId(null);
-                    setMessage({ tone: 'success', text: 'Adenda/renovação registada e auditada.' });
-                    void loadTab('contratos');
-                  }}
-                  className="bg-white border border-brand-200 rounded-xl p-5 grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
-                >
-                  <select value={amendForm.amendment_type} onChange={(e) => setAmendForm({ ...amendForm, amendment_type: e.target.value as typeof amendForm.amendment_type })} className="rounded border border-slate-300 px-3 py-2 text-xs min-h-[38px]">
-                    <option value="renovacao">Renovação</option>
-                    <option value="adenda">Adenda</option>
-                    <option value="ajuste_salarial">Ajuste salarial</option>
+                    setMessage({ tone: 'success', text: 'Alteração do contrato registada.' });
+                    await loadTab('contratos');
+                  } catch (err) {
+                    setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível gravar a alteração.' });
+                  }
+                }} className="grid grid-cols-1 gap-3 rounded-xl border border-brand-200 bg-white p-5 md:grid-cols-4">
+                  <h3 className="text-sm font-semibold md:col-span-4">Renovar ou alterar contrato</h3>
+                  <select value={amendForm.amendment_type} onChange={(event) => setAmendForm({ ...amendForm, amendment_type: event.target.value as typeof amendForm.amendment_type })} className="rounded border border-slate-300 px-3 py-2 text-sm">
+                    <option value="renovacao">Renovação</option><option value="adenda">Adenda</option><option value="ajuste_salarial">Ajuste salarial</option>
                   </select>
-                  <input required type="date" value={amendForm.effective_date} onChange={(e) => setAmendForm({ ...amendForm, effective_date: e.target.value })} className="rounded border border-slate-300 px-3 py-2 text-xs font-mono min-h-[38px]" />
-                  <input type="date" title="Nova data termo" value={amendForm.new_end_date} onChange={(e) => setAmendForm({ ...amendForm, new_end_date: e.target.value })} className="rounded border border-slate-300 px-3 py-2 text-xs font-mono min-h-[38px]" />
-                  <input type="number" step="0.01" placeholder="Novo salário (opc.)" value={amendForm.new_base_salary} onChange={(e) => setAmendForm({ ...amendForm, new_base_salary: e.target.value })} className="rounded border border-slate-300 px-3 py-2 text-xs font-mono min-h-[38px]" />
-                  <input required placeholder="Resumo da alteração" value={amendForm.summary} onChange={(e) => setAmendForm({ ...amendForm, summary: e.target.value })} className="rounded border border-slate-300 px-3 py-2 text-xs md:col-span-3 min-h-[38px]" />
-                  <div className="flex gap-2">
-                    <button type="submit" className="px-3 py-2 text-xs font-semibold text-white bg-brand-700 rounded min-h-[38px]">Gravar</button>
-                    <button type="button" onClick={() => setAmendContractId(null)} className="px-3 py-2 text-xs border border-slate-300 rounded min-h-[38px]">Cancelar</button>
-                  </div>
+                  <label className="text-xs font-medium text-slate-700">Data efectiva<input required type="date" value={amendForm.effective_date} onChange={(event) => setAmendForm({ ...amendForm, effective_date: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
+                  <label className="text-xs font-medium text-slate-700">Nova data de fim<input type="date" value={amendForm.new_end_date} onChange={(event) => setAmendForm({ ...amendForm, new_end_date: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
+                  <label className="text-xs font-medium text-slate-700">Novo salário (opcional)<input type="number" min="0" step="0.01" value={amendForm.new_base_salary} onChange={(event) => setAmendForm({ ...amendForm, new_base_salary: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
+                  <input required placeholder="Descreva a alteração" value={amendForm.summary} onChange={(event) => setAmendForm({ ...amendForm, summary: event.target.value })} className="rounded border border-slate-300 px-3 py-2 text-sm md:col-span-3" />
+                  <div className="flex gap-2"><button type="submit" className="rounded bg-brand-700 px-4 py-2 text-sm font-semibold text-white">Guardar</button><button type="button" onClick={() => setAmendContractId(null)} className="rounded border border-slate-300 px-4 py-2 text-sm">Cancelar</button></div>
                 </form>
               )}
-            </div>
+
+              {contractDrawerOpen && (
+                <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/40" onMouseDown={(event) => { if (event.target === event.currentTarget) setContractDrawerOpen(false); }}>
+                  <form onSubmit={(event) => void saveContract(event)} className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl">
+                    <header className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
+                      <div><h2 className="text-lg font-semibold text-slate-900">{contractEditingId ? 'Editar contrato' : 'Novo contrato'}</h2><p className="mt-1 text-xs text-slate-500">Os dados são validados antes de serem guardados.</p></div>
+                      <button type="button" onClick={() => setContractDrawerOpen(false)} aria-label="Fechar" className="rounded p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+                    </header>
+                    <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                      {!contractEditingId && <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">Colaborador *</label>
+                        <div className="relative"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><input value={contractEmployeeSearch} onChange={(event) => { setContractEmployeeSearch(event.target.value); setContractForm({ ...contractForm, employee_id: '' }); }} placeholder="Pesquisar nome ou código" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" /></div>
+                        <select required value={contractForm.employee_id} onChange={(event) => setContractForm({ ...contractForm, employee_id: event.target.value })} className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                          <option value="">Escolher colaborador</option>
+                          {contractEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name} · {employee.employee_code}</option>)}
+                        </select>
+                        {selectedContractEmployee && <p className="mt-1 text-xs text-slate-500">Categoria: {selectedContractEmployee.professional_category || TECHNICAL_LEVEL_LABELS[selectedContractEmployee.technical_level]}</p>}
+                      </div>}
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="text-xs font-semibold text-slate-700">Tipo de contrato *
+                          <select required value={contractForm.contract_type} onChange={(event) => {
+                            const contractType = event.target.value as typeof contractForm.contract_type;
+                            const maximum = selectedContractEmployee ? getProbationMaximum({
+                              contractType,
+                              technicalLevel: selectedContractEmployee.technical_level,
+                              startDate: contractForm.start_date,
+                              endDate: contractForm.end_date || null,
+                            }) : null;
+                            setContractForm({
+                              ...contractForm,
+                              contract_type: contractType,
+                              ...(contractForm.probation_in_writing && maximum
+                                ? { probation_duration_value: String(maximum.value), probation_duration_unit: maximum.unit }
+                                : {}),
+                            });
+                          }} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal">
+                            {CONTRACT_TYPES.filter((type) => type === 'sem_termo' || type === 'prazo_certo' || type === 'prazo_incerto').map((type) => <option key={type} value={type}>{CONTRACT_TYPE_LABELS[type]}</option>)}
+                          </select>
+                        </label>
+                        <label className="text-xs font-semibold text-slate-700">Data de início *
+                          <input required type="date" value={contractForm.start_date} onChange={(event) => setContractForm({ ...contractForm, start_date: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                        </label>
+                        {contractForm.contract_type === 'prazo_certo' && <label className="text-xs font-semibold text-slate-700">Data de fim *
+                          <input required type="date" min={contractForm.start_date} value={contractForm.end_date} onChange={(event) => {
+                            const endDate = event.target.value;
+                            const maximum = selectedContractEmployee ? getProbationMaximum({
+                              contractType: contractForm.contract_type,
+                              technicalLevel: selectedContractEmployee.technical_level,
+                              startDate: contractForm.start_date,
+                              endDate: endDate || null,
+                            }) : null;
+                            setContractForm({
+                              ...contractForm,
+                              end_date: endDate,
+                              ...(contractForm.probation_in_writing && maximum
+                                ? { probation_duration_value: String(maximum.value), probation_duration_unit: maximum.unit }
+                                : {}),
+                            });
+                          }} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                        </label>}
+                        {contractForm.contract_type !== 'sem_termo' && <label className="text-xs font-semibold text-slate-700 sm:col-span-2">Justificação do prazo *
+                          <textarea required value={contractForm.justification} onChange={(event) => setContractForm({ ...contractForm, justification: event.target.value })} rows={2} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                        </label>}
+                        <label className="text-xs font-semibold text-slate-700">Local de trabalho
+                          <input value={contractForm.work_location} onChange={(event) => setContractForm({ ...contractForm, work_location: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                        </label>
+                        <label className="text-xs font-semibold text-slate-700">Salário base (MT) *
+                          <input required type="number" min="0" step="0.01" value={contractForm.base_salary} onChange={(event) => setContractForm({ ...contractForm, base_salary: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                        </label>
+                        <label className="text-xs font-semibold text-slate-700">Periodicidade *
+                          <select value={contractForm.salary_periodicity} onChange={(event) => setContractForm({ ...contractForm, salary_periodicity: event.target.value as typeof contractForm.salary_periodicity })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"><option value="mensal">Mensal</option><option value="quinzenal">Quinzenal</option><option value="semanal">Semanal</option></select>
+                        </label>
+                        <label className="text-xs font-semibold text-slate-700">Horas semanais (máximo 48) *
+                          <input required type="number" min="1" max="48" step="0.5" value={contractForm.weekly_hours} onChange={(event) => setContractForm({ ...contractForm, weekly_hours: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                        </label>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 p-3">
+                        <label className="flex items-center gap-2 text-sm font-medium text-slate-800"><input type="checkbox" checked={contractForm.probation_in_writing} onChange={(event) => {
+                          const checked = event.target.checked;
+                          setContractForm({
+                            ...contractForm,
+                            probation_in_writing: checked,
+                            probation_duration_value: checked && selectedProbationMaximum ? String(selectedProbationMaximum.value) : '',
+                            probation_duration_unit: selectedProbationMaximum?.unit ?? 'dias',
+                          });
+                        }} /> Prever período probatório por escrito</label>
+                        {contractForm.probation_in_writing && (
+                          <div className="mt-3 grid grid-cols-2 gap-3">
+                            <label className="text-xs font-semibold text-slate-700">Duração *
+                              <input required type="number" min="1" max={selectedProbationMaximum?.value} value={contractForm.probation_duration_value} onChange={(event) => setContractForm({ ...contractForm, probation_duration_value: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm font-normal" />
+                              {selectedProbationMaximum && <span className="mt-1 block font-normal text-slate-500">Máximo: {selectedProbationMaximum.value} {selectedProbationMaximum.unit}</span>}
+                            </label>
+                            <label className="text-xs font-semibold text-slate-700">Unidade
+                              <select value={contractForm.probation_duration_unit} onChange={(event) => setContractForm({ ...contractForm, probation_duration_unit: event.target.value as typeof contractForm.probation_duration_unit })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm font-normal"><option value="dias">Dias</option><option value="meses">Meses</option></select>
+                            </label>
+                            {probationEndPreview && <p className="text-xs text-slate-600 sm:col-span-2">Fim previsto: <strong>{formatMaputoDate(probationEndPreview)}</strong></p>}
+                          </div>
+                        )}
+                      </div>
+                      <label className="block text-xs font-semibold text-slate-700">Observações
+                        <textarea value={contractForm.notes} onChange={(event) => setContractForm({ ...contractForm, notes: event.target.value })} rows={3} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                      </label>
+                    </div>
+                    <footer className="flex justify-end gap-2 border-t border-slate-200 p-4">
+                      <button type="button" onClick={() => setContractDrawerOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium">Cancelar</button>
+                      <button type="submit" disabled={contractSaving} className="rounded-lg bg-brand-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{contractSaving ? 'A guardar…' : 'Guardar contrato'}</button>
+                    </footer>
+                  </form>
+                </div>
+              )}
+
+              {contractPhysicalOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-3" onMouseDown={(event) => { if (event.target === event.currentTarget) setContractPhysicalOpen(false); }}>
+                  <div className="w-full max-w-lg rounded-xl bg-white p-5 shadow-2xl">
+                    <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold">Carregar contrato físico</h2><button type="button" onClick={() => setContractPhysicalOpen(false)} aria-label="Fechar"><X className="h-5 w-5" /></button></div>
+                    <label className="block text-xs font-semibold text-slate-700">Pesquisar contrato<input value={contractPhysicalSearch} onChange={(event) => setContractPhysicalSearch(event.target.value)} placeholder="Nome ou código do colaborador" className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label>
+                    <select value={contractPhysicalTargetId} onChange={(event) => setContractPhysicalTargetId(event.target.value)} className="mt-3 w-full rounded border border-slate-300 px-3 py-2 text-sm"><option value="">Escolher contrato</option>{contractPhysicalOptions.map((contract) => <option key={contract.id} value={contract.id}>{contract.employee_name} · {contract.employee_code} · {CONTRACT_TYPE_LABELS[contract.contract_type]}</option>)}</select>
+                    <label className={`mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 p-4 text-sm font-medium ${!contractPhysicalTargetId || contractDocumentBusy ? 'pointer-events-none opacity-50' : 'text-brand-700 hover:bg-slate-50'}`}>
+                      <Upload className="h-4 w-4" /> Escolher PDF, JPG ou PNG (máximo 1 MB)
+                      <input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" className="sr-only" disabled={!contractPhysicalTargetId || contractDocumentBusy} onChange={(event) => { const file = event.currentTarget.files?.[0] ?? null; event.currentTarget.value = ''; void uploadContractDocument(contractPhysicalTargetId, file).then((success) => { if (success) setContractPhysicalOpen(false); }); }} />
+                    </label>
+                    <p className="mt-2 text-xs text-slate-500">O documento é guardado de forma privada e só fica acessível a utilizadores autorizados da empresa.</p>
+                  </div>
+                </div>
+              )}
+
+              {massImportOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/40 p-3">
+                  <div className="my-auto w-full max-w-2xl rounded-xl bg-white p-5 shadow-2xl">
+                    <div className="mb-4 flex items-center justify-between"><div><h2 className="text-lg font-semibold">Importar contratos em massa</h2><p className="text-xs text-slate-500">Reveja todos os registos antes de confirmar.</p></div><button type="button" onClick={() => setMassImportOpen(false)} aria-label="Fechar"><X className="h-5 w-5" /></button></div>
+                    <button type="button" onClick={async () => {
+                      try {
+                        await downloadProtectedFile('/api/hr/contracts/import-template', 'modelo-importacao-contratos.xlsx');
+                      } catch (err) {
+                        setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível descarregar o modelo.' });
+                      }
+                    }} className="mb-4 text-sm font-semibold text-brand-700 hover:underline">Descarregar modelo Excel</button>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="rounded-lg border border-slate-200 p-3 text-xs font-semibold">Ficheiro de contratos (Excel)
+                        <input type="file" accept=".xlsx,.xls" onChange={(event) => { setMassSpreadsheet(event.currentTarget.files?.[0] ?? null); setMassPreview(null); }} className="mt-2 block w-full text-xs font-normal" />
+                      </label>
+                      <label className="rounded-lg border border-slate-200 p-3 text-xs font-semibold">Documentos associados (ZIP)
+                        <input type="file" accept=".zip,application/zip" onChange={(event) => { setMassArchive(event.currentTarget.files?.[0] ?? null); setMassPreview(null); }} className="mt-2 block w-full text-xs font-normal" />
+                      </label>
+                    </div>
+                    <p className="mt-2 text-xs text-slate-500">Os nomes dos documentos no ZIP devem incluir o número de colaborador.</p>
+                    <div className="mt-4 flex flex-wrap justify-end gap-2">
+                      <button type="button" disabled={massBusy} onClick={() => void previewContractImport()} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold disabled:opacity-50">{massBusy ? 'A verificar…' : 'Pré-visualizar'}</button>
+                      <button type="button" disabled={massBusy || !massPreview || massPreview.errors.length > 0} onClick={() => void commitContractImport()} className="rounded-lg bg-brand-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{massBusy ? 'A gravar…' : 'Confirmar importação'}</button>
+                    </div>
+                    {massPreview && <div className="mt-4 max-h-72 overflow-auto rounded-lg border border-slate-200">
+                      <div className="sticky top-0 flex justify-between bg-slate-50 px-3 py-2 text-xs font-semibold"><span>{massPreview.validRows.length} registo(s) válido(s)</span><span>{massPreview.errors.length} erro(s)</span></div>
+                      <ul className="divide-y divide-slate-100 text-xs">
+                        {massPreview.validRows.map((row) => <li key={`${row.rowNumber}-${row.employeeCode}-${row.action}`} className="px-3 py-2"><strong>Linha {row.rowNumber}</strong> · {row.employeeName} ({row.employeeCode}) · {row.action === 'criar_contrato' ? 'Novo contrato' : 'Anexar documento'}{row.documentName ? ` · ${row.documentName}` : ''}</li>)}
+                        {massPreview.errors.map((error, index) => <li key={`${error.rowNumber}-${index}`} className="bg-rose-50 px-3 py-2 text-rose-800"><strong>Linha {error.rowNumber}</strong> · {error.message}</li>)}
+                      </ul>
+                    </div>}
+                  </div>
+                </div>
+              )}
+
+              {contractTerminationTarget && (
+                <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/40 p-3">
+                  <form onSubmit={async (event) => {
+                    event.preventDefault();
+                    try {
+                      await apiRequest(`/api/hr/contracts/${contractTerminationTarget.id}/terminate`, { method: 'POST', body: JSON.stringify(contractTerminationForm) });
+                      setContractTerminationTarget(null);
+                      setMessage({ tone: 'success', text: 'Contrato terminado e alertas relacionados resolvidos.' });
+                      await loadTab('contratos');
+                    } catch (err) {
+                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível terminar o contrato.' });
+                    }
+                  }} className="w-full max-w-md space-y-4 rounded-xl bg-white p-5 shadow-2xl">
+                    <h2 className="text-lg font-semibold">Terminar contrato</h2><p className="text-sm text-slate-600">{contractTerminationTarget.employee_name} · {CONTRACT_TYPE_LABELS[contractTerminationTarget.contract_type]}</p>
+                    <label className="block text-xs font-semibold">Data de término<input required type="date" value={contractTerminationForm.termination_date} onChange={(event) => setContractTerminationForm({ ...contractTerminationForm, termination_date: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
+                    <label className="block text-xs font-semibold">Motivo<input required value={contractTerminationForm.reason} onChange={(event) => setContractTerminationForm({ ...contractTerminationForm, reason: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
+                    <div className="flex justify-end gap-2"><button type="button" onClick={() => setContractTerminationTarget(null)} className="rounded border border-slate-300 px-3 py-2 text-sm">Cancelar</button><button type="submit" className="rounded bg-rose-700 px-3 py-2 text-sm font-semibold text-white">Terminar contrato</button></div>
+                  </form>
+                </div>
+              )}
+            </section>
           )}
 
           {/* M3. ASSIDUIDADE */}

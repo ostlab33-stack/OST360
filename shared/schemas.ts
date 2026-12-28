@@ -30,6 +30,7 @@ export const companyCreateSchema = z.object({
   city: z.string().trim().max(100).optional().nullable(),
   phone: z.string().trim().max(40).optional().nullable(),
   email: z.string().trim().email('E-mail inválido.').max(160).optional().nullable().or(z.literal('')),
+  incorporation_date: dateIsoSchema.optional().nullable().or(z.literal('')),
   tax_regime: z.enum(TAX_REGIMES),
   ispc_activity_type: z.enum(ISPC_ACTIVITY_TYPES).optional().nullable(),
   ispc_start_date: dateIsoSchema.optional().nullable().or(z.literal('')),
