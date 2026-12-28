@@ -183,8 +183,18 @@ function resolveRequestOrigin(req: {
   get: (name: string) => string | undefined;
   headers: Record<string, string | string[] | undefined>;
 }): string {
+  // Prioriza APP_URL (dominio oficial configurado no Trusted Domains da Neon, ex.: Vercel)
   const configured = process.env.APP_URL?.trim().replace(/\/+$/, '');
-  if (configured) return configured;
+  if (configured) {
+    try {
+      const parsedConfigured = new URL(configured);
+      if (parsedConfigured.protocol === 'https:' || parsedConfigured.protocol === 'http:') {
+        return `${parsedConfigured.protocol}//${parsedConfigured.host}`;
+      }
+    } catch {
+      // ignora APP_URL invalido ou placeholder
+    }
+  }
 
   const rawHost = String(req.headers['x-forwarded-host'] ?? req.get('host') ?? '')
     .split(',')[0]
@@ -196,12 +206,21 @@ function resolveRequestOrigin(req: {
   const headerOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().replace(/\/+$/, '') : '';
   if (headerOrigin && rawHost) {
     try {
-      if (new URL(headerOrigin).host.toLowerCase() === rawHost.toLowerCase()) {
-        return headerOrigin;
+      const parsedOrigin = new URL(headerOrigin);
+      if (
+        (parsedOrigin.protocol === 'https:' || parsedOrigin.protocol === 'http:') &&
+        parsedOrigin.host.toLowerCase() === rawHost.toLowerCase()
+      ) {
+        return `${parsedOrigin.protocol}//${parsedOrigin.host}`;
       }
     } catch {
       // ignora Origin malformado
     }
+  }
+
+  if (rawHost && !rawHost.startsWith('localhost') && !rawHost.startsWith('127.0.0.1')) {
+    const proto = rawProto === 'http' ? 'http' : 'https';
+    return `${proto}://${rawHost}`;
   }
 
   return `${rawProto}://${rawHost}`;
@@ -367,11 +386,9 @@ function forwardSafeCookies(upstream: Response, res: { setHeader: (name: string,
   const list = rawCookies.length > 0 ? rawCookies : fallback ? [fallback] : [];
   if (list.length === 0) return;
 
-  const rewritten = list.map((cookie) =>
-    cookie
-      .replace(/;\s*Domain=[^;]*/gi, '')
-      .replace(/;\s*SameSite=[^;]*/gi, '; SameSite=Lax')
-  );
+  // Mantem HttpOnly, Secure, SameSite=None e Partitioned intactos para evitar
+  // que o browser descarte __Secure-neon-auth.session_challenge (State integrity check failed).
+  const rewritten = list.map((cookie) => cookie.replace(/;\s*Domain=[^;]*/gi, ''));
   res.setHeader('Set-Cookie', rewritten);
 }
 
@@ -407,7 +424,7 @@ router.get('/google-url', async (req, res) => {
         `HTTP ${upstream.status}`;
       console.error('Neon Auth Google Sign-In falhou:', upstream.status, upstreamDetail);
       return res.status(502).json({
-        error: 'O início de sessão com Google não está disponível. Tente novamente ou entre com e-mail e palavra-passe.',
+        error: `O início de sessão com Google não está disponível (${upstreamDetail}). Origem enviada: ${allowedOrigin}. Verifique Trusted Domains e OAuth Google na Neon, ou entre com e-mail e palavra-passe.`,
       });
     }
     return res.json({ url: data.url });

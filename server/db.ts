@@ -130,7 +130,6 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
   const ready =
     databaseConfigured &&
     neonAuthConfigured &&
-    emailServiceConfigured &&
     encryptionKeyConfigured &&
     databaseReachable &&
     schemaReady &&
