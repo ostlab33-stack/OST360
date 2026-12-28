@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
+  ArrowRightLeft,
   CheckCircle2,
   Clock,
   Download,
@@ -8,6 +9,7 @@ import {
   Plus,
   Printer,
   Repeat,
+  ScrollText,
   Trash2,
   Users,
   X,
@@ -25,7 +27,7 @@ import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import { apiRequest, downloadProtectedFile } from '../lib/api.ts';
 import { CalculationModal, EmptyState, LoadingRows, SectionHeader, StateBanner } from './ui.tsx';
 
-export type SalesTab = 'documentos' | 'clientes' | 'catalogo' | 'antiguidade' | 'recorrentes';
+export type SalesTab = 'documentos' | 'clientes' | 'conta_corrente' | 'catalogo' | 'antiguidade' | 'recorrentes';
 
 interface CustomerRow {
   id: string;
@@ -40,6 +42,8 @@ interface CustomerRow {
 interface CatalogItemRow {
   id: string;
   code: string;
+  barcode: string | null;
+  category: string | null;
   name: string;
   item_kind: 'produto' | 'servico';
   unit: string;
@@ -48,6 +52,23 @@ interface CatalogItemRow {
   tax_code: TaxCode;
   track_stock: boolean;
   min_stock: string;
+}
+
+interface CustomerStatementData {
+  customer: { id: string; code: string; name: string; nuit: string | null; payment_terms_days: number };
+  totalDebit: number;
+  totalCredit: number;
+  currentBalance: number;
+  lines: Array<{
+    id: string;
+    date: string;
+    kind: 'documento' | 'pagamento';
+    reference: string;
+    description: string;
+    debit: number;
+    credit: number;
+    runningBalance: number;
+  }>;
 }
 
 interface SalesDocRow {
@@ -143,13 +164,15 @@ export function SalesView({
   const [items, setItems] = useState<CatalogItemRow[]>([]);
   const [aging, setAging] = useState<AgingResponse | null>(null);
   const [recurring, setRecurring] = useState<RecurringRow[]>([]);
+  const [statementCustomerId, setStatementCustomerId] = useState('');
+  const [statement, setStatement] = useState<CustomerStatementData | null>(null);
   const [atMonth, setAtMonth] = useState(new Date().toISOString().slice(0, 7));
 
   const [customerForm, setCustomerForm] = useState({
     code: '', name: '', nuit: '', email: '', phone: '', payment_terms_days: '30',
   });
   const [itemForm, setItemForm] = useState({
-    code: '', name: '', item_kind: 'produto' as 'produto' | 'servico', unit: 'un',
+    code: '', barcode: '', category: '', name: '', item_kind: 'produto' as 'produto' | 'servico', unit: 'un',
     unit_price: '', tax_code: (isIspc ? 'ispc_nao_sujeito' : 'normal_16') as TaxCode,
     exemption_reason: '', track_stock: true, min_stock: '0',
   });
@@ -186,6 +209,7 @@ export function SalesView({
       if (cData.length > 0) {
         setDocForm((p) => (p.customer_id ? p : { ...p, customer_id: cData[0].id }));
         setRecForm((p) => (p.customer_id ? p : { ...p, customer_id: cData[0].id }));
+        setStatementCustomerId((prev) => prev || cData[0].id);
       }
       if (activeTab === 'antiguidade') {
         setAging(await apiRequest<AgingResponse>('/api/sales/aging'));
@@ -193,12 +217,20 @@ export function SalesView({
       if (activeTab === 'recorrentes') {
         setRecurring(await apiRequest<RecurringRow[]>('/api/sales/recurring'));
       }
+      if (activeTab === 'conta_corrente') {
+        const targetCid = statementCustomerId || cData[0]?.id;
+        if (targetCid) {
+          setStatement(await apiRequest<CustomerStatementData>(`/api/sales/customers/${targetCid}/statement`));
+        } else {
+          setStatement(null);
+        }
+      }
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao carregar dados de vendas.' });
     } finally {
       setLoading(false);
     }
-  }, [activeTab]);
+  }, [activeTab, statementCustomerId]);
 
   useEffect(() => {
     void loadAll();
@@ -233,7 +265,7 @@ export function SalesView({
         }),
       });
       setItemForm({
-        code: '', name: '', item_kind: 'produto', unit: 'un', unit_price: '',
+        code: '', barcode: '', category: '', name: '', item_kind: 'produto', unit: 'un', unit_price: '',
         tax_code: isIspc ? 'ispc_nao_sujeito' : 'normal_16', exemption_reason: '', track_stock: true, min_stock: '0',
       });
       setMessage({ tone: 'success', text: 'Artigo adicionado ao catálogo.' });
@@ -297,6 +329,23 @@ export function SalesView({
     }
   }
 
+  async function handleConvertDoc(id: string, target: 'guia_remessa' | 'factura') {
+    setMessage(null);
+    try {
+      await apiRequest(`/api/sales/documents/${id}/convert`, {
+        method: 'POST',
+        body: JSON.stringify({ target_doc_type: target }),
+      });
+      setMessage({
+        tone: 'success',
+        text: `Documento convertido em rascunho de ${SALES_DOC_LABELS[target]}. Reveja e clique em «Emitir».`,
+      });
+      await loadAll();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao converter documento.' });
+    }
+  }
+
   async function handleOpenDocPdf(id: string) {
     setMessage(null);
     try {
@@ -355,9 +404,29 @@ export function SalesView({
     }
   }
 
+  async function handleRunDueRecurring() {
+    setMessage(null);
+    try {
+      const r = await apiRequest<{ referenceDate: string; generatedCount: number }>('/api/sales/recurring/run-due', {
+        method: 'POST',
+      });
+      setMessage({
+        tone: r.generatedCount > 0 ? 'success' : 'info',
+        text:
+          r.generatedCount > 0
+            ? `${r.generatedCount} rascunho(s) de factura gerado(s) a partir dos planos vencidos. Reveja e emita no separador Documentos.`
+            : 'Nenhum plano de facturação recorrente vencido nesta data.',
+      });
+      await loadAll();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao gerar facturas recorrentes.' });
+    }
+  }
+
   const tabs: Array<{ key: SalesTab; label: string; icon: typeof FileText }> = [
     { key: 'documentos', label: 'Documentos', icon: FileText },
     { key: 'clientes', label: 'Clientes', icon: Users },
+    { key: 'conta_corrente', label: 'Conta corrente', icon: ScrollText },
     { key: 'catalogo', label: 'Produtos e serviços', icon: Package },
     { key: 'antiguidade', label: 'Cobranças e antiguidade', icon: Clock },
     { key: 'recorrentes', label: 'Recorrentes', icon: Repeat },
@@ -402,7 +471,7 @@ export function SalesView({
           <div className="space-y-6">
             <StateBanner
               tone="info"
-              message="Submissão directa à Autoridade Tributária (AT): Não integrado (formato oficial por confirmar). Pode exportar os dados em CSV abaixo. A ligação à contabilidade ainda não está disponível."
+              message="Submissão directa à Autoridade Tributária (AT): Não integrado (formato oficial por confirmar). Pode exportar os dados em CSV abaixo. A ligação automática à Tesouraria e à Contabilidade está activa (requer contas configuradas em Tesouraria e Contabilidade → Ligação ERP)."
             />
 
             {perms?.can_create && (
@@ -648,6 +717,36 @@ export function SalesView({
                                 Emitir
                               </button>
                             )}
+                            {d.doc_type === 'cotacao' && perms?.can_create && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleConvertDoc(d.id, 'guia_remessa')}
+                                  className="inline-flex items-center gap-0.5 font-medium text-slate-700 hover:text-brand-800 hover:underline"
+                                  title="Converter cotação em guia de remessa"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" /> Guia
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleConvertDoc(d.id, 'factura')}
+                                  className="inline-flex items-center gap-0.5 font-semibold text-brand-700 hover:underline"
+                                  title="Converter cotação em factura"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" /> Factura
+                                </button>
+                              </>
+                            )}
+                            {d.doc_type === 'guia_remessa' && perms?.can_create && (
+                              <button
+                                type="button"
+                                onClick={() => void handleConvertDoc(d.id, 'factura')}
+                                className="inline-flex items-center gap-0.5 font-semibold text-brand-700 hover:underline"
+                                title="Converter guia de remessa em factura"
+                              >
+                                <ArrowRightLeft className="w-3 h-3" /> Factura
+                              </button>
+                            )}
                             {d.status === 'issued' && remaining > 0.01 && perms?.can_edit && (
                               <button
                                 type="button"
@@ -738,11 +837,98 @@ export function SalesView({
           </div>
         )}
 
+        {/* TAB CONTA CORRENTE */}
+        {activeTab === 'conta_corrente' && (
+          <div className="space-y-5">
+            {customers.length === 0 ? (
+              <EmptyState title="Sem clientes registados" description="Registe clientes para consultar o extracto de conta corrente." />
+            ) : (
+              <>
+                <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <label className="text-xs font-medium text-slate-700">Cliente:</label>
+                    <select
+                      value={statementCustomerId}
+                      onChange={(e) => setStatementCustomerId(e.target.value)}
+                      className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]"
+                    >
+                      {customers.map((c) => (
+                        <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {statement && (
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50 min-h-[38px]"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Imprimir extracto
+                    </button>
+                  )}
+                </div>
+
+                {statement && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="bg-white border border-slate-200 rounded-xl p-4">
+                        <p className="text-xs text-slate-500">Total facturado (Débito)</p>
+                        <p className="mt-1 font-mono text-lg font-semibold text-slate-900">{formatMzn(statement.totalDebit)}</p>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-4">
+                        <p className="text-xs text-slate-500">Total recebido / NC (Crédito)</p>
+                        <p className="mt-1 font-mono text-lg font-semibold text-emerald-700">{formatMzn(statement.totalCredit)}</p>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-4">
+                        <p className="text-xs text-slate-500">Saldo corrente</p>
+                        <p className={`mt-1 font-mono text-lg font-bold ${statement.currentBalance > 0.01 ? 'text-amber-700' : 'text-slate-900'}`}>
+                          {formatMzn(statement.currentBalance)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {statement.lines.length === 0 ? (
+                      <EmptyState title="Sem movimentos" description="Este cliente ainda não possui documentos emitidos ou pagamentos." />
+                    ) : (
+                      <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                            <tr>
+                              <th className="text-left px-4 py-3 font-semibold">Data</th>
+                              <th className="text-left px-4 py-3 font-semibold">Referência</th>
+                              <th className="text-left px-4 py-3 font-semibold">Movimento</th>
+                              <th className="text-right px-4 py-3 font-semibold">Débito</th>
+                              <th className="text-right px-4 py-3 font-semibold">Crédito</th>
+                              <th className="text-right px-4 py-3 font-semibold">Saldo</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {statement.lines.map((l) => (
+                              <tr key={l.id}>
+                                <td className="px-4 py-2.5 text-xs whitespace-nowrap">{formatDateMz(l.date)}</td>
+                                <td className="px-4 py-2.5 font-mono text-xs">{l.reference}</td>
+                                <td className="px-4 py-2.5 text-xs text-slate-700">{l.description}</td>
+                                <td className="px-4 py-2.5 text-right font-mono text-xs">{l.debit > 0 ? formatMzn(l.debit) : '—'}</td>
+                                <td className="px-4 py-2.5 text-right font-mono text-xs text-emerald-700">{l.credit > 0 ? formatMzn(l.credit) : '—'}</td>
+                                <td className="px-4 py-2.5 text-right font-mono text-xs font-semibold">{formatMzn(l.runningBalance)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         {/* TAB CATALOGO */}
         {activeTab === 'catalogo' && (
           <div className="space-y-6">
             {perms?.can_create && (
-              <form onSubmit={(e) => void handleCreateItem(e)} className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+              <form onSubmit={(e) => void handleCreateItem(e)} className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-3 items-end">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Código</label>
                   <input type="text" required value={itemForm.code} onChange={(e) => setItemForm({ ...itemForm, code: e.target.value })} placeholder="ART01" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
@@ -750,6 +936,14 @@ export function SalesView({
                 <div className="lg:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">Descrição</label>
                   <input type="text" required value={itemForm.name} onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Cód. barras</label>
+                  <input type="text" value={itemForm.barcode} onChange={(e) => setItemForm({ ...itemForm, barcode: e.target.value })} placeholder="EAN-13" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Categoria</label>
+                  <input type="text" value={itemForm.category} onChange={(e) => setItemForm({ ...itemForm, category: e.target.value })} placeholder="Bebidas" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Tipo</label>
@@ -772,8 +966,9 @@ export function SalesView({
                 <table className="w-full text-sm">
                   <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
                     <tr>
-                      <th className="text-left px-4 py-3 font-semibold">Código</th>
+                      <th className="text-left px-4 py-3 font-semibold">Código / Barras</th>
                       <th className="text-left px-4 py-3 font-semibold">Descrição</th>
+                      <th className="text-left px-4 py-3 font-semibold">Categoria</th>
                       <th className="text-left px-4 py-3 font-semibold">Tipo</th>
                       <th className="text-left px-4 py-3 font-semibold">Imposto</th>
                       <th className="text-right px-4 py-3 font-semibold">Preço venda</th>
@@ -783,8 +978,12 @@ export function SalesView({
                   <tbody className="divide-y divide-slate-100">
                     {items.map((it) => (
                       <tr key={it.id}>
-                        <td className="px-4 py-3 font-mono text-xs">{it.code}</td>
+                        <td className="px-4 py-3">
+                          <p className="font-mono text-xs">{it.code}</p>
+                          {it.barcode && <p className="font-mono text-[10px] text-slate-500">{it.barcode}</p>}
+                        </td>
                         <td className="px-4 py-3 font-medium text-slate-900">{it.name}</td>
+                        <td className="px-4 py-3 text-xs text-slate-600">{it.category ?? '—'}</td>
                         <td className="px-4 py-3 text-xs text-slate-600">{it.item_kind === 'produto' ? 'Produto' : 'Serviço'}</td>
                         <td className="px-4 py-3 text-xs text-slate-600">{TAX_CODE_LABELS[it.tax_code]}</td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums">{formatMzn(Number(it.unit_price))}</td>
@@ -867,6 +1066,17 @@ export function SalesView({
                 </div>
                 <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">Criar plano</button>
               </form>
+            )}
+            {perms?.can_create && recurring.length > 0 && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void handleRunDueRecurring()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 min-h-[40px]"
+                >
+                  <Repeat className="w-3.5 h-3.5" /> Gerar facturas vencidas
+                </button>
+              </div>
             )}
             {recurring.length === 0 ? (
               <EmptyState title="Sem facturas recorrentes" description="Configure avenças mensais, trimestrais ou anuais." />

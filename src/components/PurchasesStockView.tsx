@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   PackageCheck,
   PieChart,
+  Printer,
+  ScrollText,
   ShoppingBag,
   Truck,
   Upload,
@@ -22,7 +24,24 @@ import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import { apiRequest } from '../lib/api.ts';
 import { CalculationModal, EmptyState, LoadingRows, SectionHeader, StateBanner } from './ui.tsx';
 
-export type PurchasesTab = 'documentos' | 'fornecedores' | 'orcamentos' | 'stock';
+export type PurchasesTab = 'documentos' | 'fornecedores' | 'conta_corrente' | 'orcamentos' | 'stock';
+
+interface SupplierStatementData {
+  supplier: { id: string; code: string; name: string; nuit: string | null };
+  totalDebit: number;
+  totalCredit: number;
+  currentBalance: number;
+  lines: Array<{
+    id: string;
+    date: string;
+    kind: 'documento' | 'pagamento';
+    reference: string;
+    description: string;
+    debit: number;
+    credit: number;
+    runningBalance: number;
+  }>;
+}
 
 interface SupplierRow {
   id: string;
@@ -115,6 +134,8 @@ export function PurchasesStockView({
   const [docs, setDocs] = useState<PurchaseDocRow[]>([]);
   const [budgets, setBudgets] = useState<BudgetRow[]>([]);
   const [stock, setStock] = useState<StockOverview | null>(null);
+  const [statementSupplierId, setStatementSupplierId] = useState('');
+  const [statement, setStatement] = useState<SupplierStatementData | null>(null);
 
   const [supForm, setSupForm] = useState({
     code: '', name: '', nuit: '', is_vat_registered: true, is_unregistered_individual: false, default_wht_rate: '0',
@@ -162,15 +183,26 @@ export function PurchasesStockView({
       setDocs(docData);
       setBudgets(budData);
       setStock(stockData);
-      if (supData.length > 0) setDocForm((p) => (p.supplier_id ? p : { ...p, supplier_id: supData[0].id }));
+      if (supData.length > 0) {
+        setDocForm((p) => (p.supplier_id ? p : { ...p, supplier_id: supData[0].id }));
+        setStatementSupplierId((prev) => prev || supData[0].id);
+      }
       if (stockData.warehouses.length > 0) setMovForm((p) => (p.warehouse_id ? p : { ...p, warehouse_id: stockData.warehouses[0].id }));
       if (itemData.length > 0) setMovForm((p) => (p.item_id ? p : { ...p, item_id: itemData[0].id }));
+      if (activeTab === 'conta_corrente') {
+        const targetSid = statementSupplierId || supData[0]?.id;
+        if (targetSid) {
+          setStatement(await apiRequest<SupplierStatementData>(`/api/purchases/suppliers/${targetSid}/statement`));
+        } else {
+          setStatement(null);
+        }
+      }
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao carregar compras e stock.' });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeTab, statementSupplierId]);
 
   useEffect(() => {
     void loadAll();
@@ -328,6 +360,7 @@ export function PurchasesStockView({
   const tabs: Array<{ key: PurchasesTab; label: string; icon: typeof ShoppingBag }> = [
     { key: 'documentos', label: 'Compras e despesas', icon: ShoppingBag },
     { key: 'fornecedores', label: 'Fornecedores', icon: Truck },
+    { key: 'conta_corrente', label: 'Conta corrente', icon: ScrollText },
     { key: 'orcamentos', label: 'Orçamentos', icon: PieChart },
     { key: 'stock', label: 'Stock e armazéns', icon: PackageCheck },
   ];
@@ -549,6 +582,93 @@ export function PurchasesStockView({
         </div>
       )}
 
+      {/* TAB CONTA CORRENTE FORNECEDOR */}
+      {activeTab === 'conta_corrente' && (
+        <div className="space-y-5">
+          {suppliers.length === 0 ? (
+            <EmptyState title="Sem fornecedores registados" description="Registe fornecedores para consultar o extracto de conta corrente." />
+          ) : (
+            <>
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 print:hidden">
+                <div className="flex items-center gap-3">
+                  <label className="text-xs font-medium text-slate-700">Fornecedor:</label>
+                  <select
+                    value={statementSupplierId}
+                    onChange={(e) => setStatementSupplierId(e.target.value)}
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]"
+                  >
+                    {suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>{s.code} — {s.name}</option>
+                    ))}
+                  </select>
+                </div>
+                {statement && (
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50 min-h-[38px]"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Imprimir extracto
+                  </button>
+                )}
+              </div>
+
+              {statement && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-white border border-slate-200 rounded-xl p-4">
+                      <p className="text-xs text-slate-500">Total facturado (Débito)</p>
+                      <p className="mt-1 font-mono text-lg font-semibold text-slate-900">{formatMzn(statement.totalDebit)}</p>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-4">
+                      <p className="text-xs text-slate-500">Total pago (Crédito)</p>
+                      <p className="mt-1 font-mono text-lg font-semibold text-emerald-700">{formatMzn(statement.totalCredit)}</p>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-4">
+                      <p className="text-xs text-slate-500">Saldo corrente a pagar</p>
+                      <p className={`mt-1 font-mono text-lg font-bold ${statement.currentBalance > 0.01 ? 'text-amber-700' : 'text-slate-900'}`}>
+                        {formatMzn(statement.currentBalance)}
+                      </p>
+                    </div>
+                  </div>
+
+                  {statement.lines.length === 0 ? (
+                    <EmptyState title="Sem movimentos" description="Este fornecedor ainda não possui compras aprovadas ou pagamentos." />
+                  ) : (
+                    <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                          <tr>
+                            <th className="text-left px-4 py-3 font-semibold">Data</th>
+                            <th className="text-left px-4 py-3 font-semibold">Referência</th>
+                            <th className="text-left px-4 py-3 font-semibold">Movimento</th>
+                            <th className="text-right px-4 py-3 font-semibold">Débito</th>
+                            <th className="text-right px-4 py-3 font-semibold">Crédito</th>
+                            <th className="text-right px-4 py-3 font-semibold">Saldo</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {statement.lines.map((l) => (
+                            <tr key={l.id}>
+                              <td className="px-4 py-2.5 text-xs whitespace-nowrap">{formatDateMz(l.date)}</td>
+                              <td className="px-4 py-2.5 font-mono text-xs">{l.reference}</td>
+                              <td className="px-4 py-2.5 text-xs text-slate-700">{l.description}</td>
+                              <td className="px-4 py-2.5 text-right font-mono text-xs">{l.debit > 0 ? formatMzn(l.debit) : '—'}</td>
+                              <td className="px-4 py-2.5 text-right font-mono text-xs text-emerald-700">{l.credit > 0 ? formatMzn(l.credit) : '—'}</td>
+                              <td className="px-4 py-2.5 text-right font-mono text-xs font-semibold">{formatMzn(l.runningBalance)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
       {/* TAB ORCAMENTOS */}
       {activeTab === 'orcamentos' && (
         <div className="space-y-6">
@@ -599,6 +719,25 @@ export function PurchasesStockView({
       {/* TAB STOCK */}
       {activeTab === 'stock' && stock && (
         <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-xs text-slate-500">Valor total em stock (custo médio)</p>
+              <p className="mt-1 font-mono tabular-nums text-lg font-bold text-slate-900">
+                {formatMzn(stock.balances.reduce((acc, b) => acc + Number(b.qty_on_hand) * Number(b.avg_unit_cost), 0))}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-xs text-slate-500">Registos de saldo</p>
+              <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-slate-900">{stock.balances.length}</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-xs text-slate-500">No stock mínimo ou abaixo</p>
+              <p className={`mt-1 font-mono tabular-nums text-lg font-semibold ${stock.balances.some((b) => Number(b.qty_on_hand) <= Number(b.min_stock)) ? 'text-amber-700' : 'text-emerald-700'}`}>
+                {stock.balances.filter((b) => Number(b.qty_on_hand) <= Number(b.min_stock)).length}
+              </p>
+            </div>
+          </div>
+
           {perms?.can_create && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <form onSubmit={(e) => void handleCreateWarehouse(e)} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">

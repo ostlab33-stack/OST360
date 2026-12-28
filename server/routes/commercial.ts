@@ -31,6 +31,8 @@ import {
 } from '../auth.ts';
 import { writeAuditLog } from '../audit.ts';
 import { sha256Hex } from '../crypto.ts';
+import { advanceRecurringDate } from '../../shared/accountingMappings.ts';
+import { postAutoJournalEntry, recordAutoTreasuryMovement } from '../erpAutomation.ts';
 import { withTenantTransaction } from '../db.ts';
 
 const router = Router();
@@ -55,7 +57,7 @@ function csvCell(value: unknown): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-async function nextDocumentNumber(
+export async function nextDocumentNumber(
   client: PoolClient,
   companyId: string,
   docType: SalesDocType,
@@ -77,14 +79,14 @@ async function nextDocumentNumber(
   return formatSequenceNumber(docType, fiscalYear, Number(r.rows[0].last_number));
 }
 
-async function getDefaultWarehouseId(client: PoolClient): Promise<string | null> {
+export async function getDefaultWarehouseId(client: PoolClient): Promise<string | null> {
   const r = await client.query(
     `SELECT id FROM warehouses WHERE is_active = true ORDER BY is_default DESC, created_at ASC LIMIT 1`
   );
   return r.rows[0]?.id ?? null;
 }
 
-async function applyStockDelta(
+export async function applyStockDelta(
   client: PoolClient,
   params: {
     companyId: string;
@@ -223,11 +225,11 @@ router.post('/catalog/items', requireTenant, async (req: AuthenticatedRequest, r
     const created = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
       const r = await client.query(
         `INSERT INTO catalog_items (
-          company_id, code, name, item_kind, unit, unit_price, cost_price,
+          company_id, code, barcode, category, name, item_kind, unit, unit_price, cost_price,
           tax_code, exemption_reason, track_stock, min_stock, is_active
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
         [
-          t.companyId, d.code.toUpperCase(), d.name, d.item_kind, d.unit, d.unit_price, d.cost_price,
+          t.companyId, d.code.toUpperCase(), d.barcode || null, d.category || null, d.name, d.item_kind, d.unit, d.unit_price, d.cost_price,
           d.tax_code, d.exemption_reason ?? null, d.item_kind === 'servico' ? false : d.track_stock, d.min_stock, d.is_active,
         ]
       );
@@ -240,7 +242,7 @@ router.post('/catalog/items', requireTenant, async (req: AuthenticatedRequest, r
     });
     return res.status(201).json(created);
   } catch (err: unknown) {
-    if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de produto/serviço já existe.' });
+    if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de produto ou código de barras já existe.' });
     return res.status(500).json({ error: 'Erro ao criar artigo.' });
   }
 });
@@ -391,6 +393,53 @@ router.post('/sales/documents/:id/issue', requireTenant, requirePermission('vend
          VALUES ($1,$2,$3,$4,'numerario',$5,$6)`,
         [t.companyId, id, doc.issue_date, doc.grand_total, docNumber, t.membershipId]
       );
+      await recordAutoTreasuryMovement(client, {
+        companyId: t.companyId,
+        membershipId: t.membershipId,
+        movementType: 'entrada',
+        movementDate: String(doc.issue_date).slice(0, 10),
+        amount: Number(doc.grand_total),
+        method: 'numerario',
+        description: `Recebimento ${SALES_DOC_LABELS[doc.doc_type as SalesDocType]} ${docNumber}`,
+        reference: docNumber,
+        sourceEntity: 'sales_documents',
+        sourceId: id,
+      });
+    }
+
+    // Lancamento contabilistico automatico (apenas se PGC estiver mapeado)
+    if (['factura', 'factura_recibo', 'talao_venda', 'nota_debito'].includes(doc.doc_type) && Number(doc.grand_total) > 0) {
+      await postAutoJournalEntry(client, {
+        companyId: t.companyId,
+        membershipId: t.membershipId,
+        journalCode: 'VENDAS',
+        entryDate: String(doc.issue_date).slice(0, 10),
+        description: `${SALES_DOC_LABELS[doc.doc_type as SalesDocType]} ${docNumber}`,
+        reference: docNumber,
+        sourceEntity: 'sales_documents',
+        sourceId: id,
+        lines: [
+          { mappingKey: isInstantPaid ? 'caixa_bancos' : 'clientes', debit: Number(doc.grand_total) },
+          { mappingKey: 'vendas_mercadorias', credit: Number(doc.subtotal) },
+          { mappingKey: 'iva_liquidado', credit: Number(doc.tax_total) },
+        ],
+      });
+    } else if (doc.doc_type === 'nota_credito' && Number(doc.grand_total) > 0) {
+      await postAutoJournalEntry(client, {
+        companyId: t.companyId,
+        membershipId: t.membershipId,
+        journalCode: 'VENDAS',
+        entryDate: String(doc.issue_date).slice(0, 10),
+        description: `Nota de crédito ${docNumber}`,
+        reference: docNumber,
+        sourceEntity: 'sales_documents',
+        sourceId: id,
+        lines: [
+          { mappingKey: 'vendas_mercadorias', debit: Number(doc.subtotal) },
+          { mappingKey: 'iva_liquidado', debit: Number(doc.tax_total) },
+          { mappingKey: 'clientes', credit: Number(doc.grand_total) },
+        ],
+      });
     }
 
     // Actualizacao automatica de stock (M10)
@@ -471,13 +520,41 @@ router.post('/sales/documents/:id/payments', requireTenant, requirePermission('v
     const newStatus = newPaid >= Number(doc.grand_total) - 0.01 ? 'paid' : 'partial';
     await client.query(`UPDATE sales_documents SET amount_paid = $2, payment_status = $3 WHERE id = $1`, [id, newPaid, newStatus]);
 
+    const autoTreasury = await recordAutoTreasuryMovement(client, {
+      companyId: t.companyId,
+      membershipId: t.membershipId,
+      movementType: 'entrada',
+      movementDate: d.payment_date,
+      amount: d.amount,
+      method: d.method,
+      description: `Recebimento cliente — ${doc.doc_number ?? 'Venda'}`,
+      reference: d.reference ?? doc.doc_number ?? null,
+      sourceEntity: 'sales_payments',
+      sourceId: payRes.rows[0].id,
+    });
+
+    const autoJournal = await postAutoJournalEntry(client, {
+      companyId: t.companyId,
+      membershipId: t.membershipId,
+      journalCode: 'TESOURARIA',
+      entryDate: d.payment_date,
+      description: `Recebimento cliente — ${doc.doc_number ?? 'Venda'}`,
+      reference: d.reference ?? doc.doc_number ?? null,
+      sourceEntity: 'sales_payments',
+      sourceId: payRes.rows[0].id,
+      lines: [
+        { mappingKey: 'caixa_bancos', debit: d.amount },
+        { mappingKey: 'clientes', credit: d.amount },
+      ],
+    });
+
     await writeAuditLog(client, {
       companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
       action: 'sales_payment.create', entityType: 'sales_payments', entityId: payRes.rows[0].id,
-      after: { document_id: id, amount: d.amount, method: d.method, new_status: newStatus },
+      after: { document_id: id, amount: d.amount, method: d.method, new_status: newStatus, autoTreasury, autoJournal },
       ipPrefix: req.ipPrefix, requestId: req.requestId,
     });
-    return { status: 201, payment: payRes.rows[0], amount_paid: newPaid, payment_status: newStatus };
+    return { status: 201, payment: payRes.rows[0], amount_paid: newPaid, payment_status: newStatus, autoTreasury, autoJournal };
   });
 
   if (out.status !== 201) return res.status(out.status).json({ error: out.error });
@@ -587,6 +664,101 @@ router.post('/sales/recurring', requireTenant, requirePermission('vendas', 'can_
     return r.rows[0];
   });
   return res.status(201).json(created);
+});
+
+router.post('/sales/recurring/run-due', requireTenant, requirePermission('vendas', 'can_create'), async (req: AuthenticatedRequest, res) => {
+  const t = req.tenant!;
+  const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Maputo' });
+
+  const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    const compRes = await client.query(`SELECT tax_regime FROM companies WHERE id = $1`, [t.companyId]);
+    const regime: 'geral' | 'ispc' = compRes.rows[0]?.tax_regime === 'ispc' ? 'ispc' : 'geral';
+    const warehouseId = await getDefaultWarehouseId(client);
+
+    const dueRes = await client.query(
+      `SELECT * FROM recurring_invoices
+       WHERE is_active = true AND next_run_date <= $1::date
+       ORDER BY next_run_date ASC FOR UPDATE`,
+      [todayIso]
+    );
+
+    const generated: Array<{ recurringId: string; documentId: string; nextRunDate: string; grandTotal: number }> = [];
+
+    for (const plan of dueRes.rows) {
+      const rawLines = Array.isArray(plan.lines_json) ? plan.lines_json : [];
+      if (rawLines.length === 0) continue;
+
+      const issueDate = String(plan.next_run_date).slice(0, 10);
+      const fiscalYear = Number(issueDate.slice(0, 4));
+      const calc = calculateDocumentTotals(
+        'Factura (Recorrente)',
+        rawLines.map((l: Record<string, unknown>) => ({
+          description: String(l.description ?? plan.description),
+          quantity: Number(l.quantity ?? 1),
+          unitPrice: Number(l.unit_price ?? 0),
+          discountAmount: Number(l.discount_amount ?? 0),
+          taxCode: (l.tax_code as 'normal_16' | 'reduzida_5' | 'isento' | 'ispc_nao_sujeito') ?? (regime === 'ispc' ? 'ispc_nao_sujeito' : 'normal_16'),
+          exemptionReason: l.exemption_reason ? String(l.exemption_reason) : null,
+          priceIncludesVat: Boolean(l.price_includes_vat),
+        })),
+        regime
+      );
+
+      const docRes = await client.query(
+        `INSERT INTO sales_documents (
+          company_id, doc_type, fiscal_year, customer_id, warehouse_id,
+          company_tax_regime, status, payment_status, issue_date, due_date,
+          currency, subtotal, tax_total, grand_total, amount_paid, notes, explanation_json, created_by_membership_id
+        ) VALUES ($1,'factura',$2,$3,$4,$5,'draft','unpaid',$6,$6,'MZN',$7,$8,$9,0,$10,$11::jsonb,$12)
+        RETURNING id`,
+        [
+          t.companyId, fiscalYear, plan.customer_id, warehouseId, regime, issueDate,
+          calc.subtotal, calc.taxTotal, calc.grandTotal,
+          `Gerado automaticamente do plano recorrente: ${plan.description}`,
+          JSON.stringify(calc.explanation), t.membershipId,
+        ]
+      );
+      const docId = docRes.rows[0].id;
+
+      for (let i = 0; i < rawLines.length; i++) {
+        const l = rawLines[i] as Record<string, unknown>;
+        const cl = calc.lines[i];
+        await client.query(
+          `INSERT INTO sales_document_lines (
+            company_id, document_id, item_id, description, quantity, unit_price,
+            discount_amount, tax_code, tax_rate_percent, exemption_reason, line_net, line_vat, line_total, sort_order
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          [
+            t.companyId, docId, l.item_id ? String(l.item_id) : null,
+            String(l.description ?? plan.description), Number(l.quantity ?? 1), Number(l.unit_price ?? 0),
+            Number(l.discount_amount ?? 0), cl.effectiveTaxCode, cl.taxRatePercent, cl.exemptionReason,
+            cl.lineNet, cl.lineVat, cl.lineTotal, i,
+          ]
+        );
+      }
+
+      const nextDate = advanceRecurringDate(issueDate, plan.frequency as 'monthly' | 'quarterly' | 'annual');
+      await client.query(
+        `UPDATE recurring_invoices SET last_generated_at = now(), next_run_date = $2 WHERE id = $1`,
+        [plan.id, nextDate]
+      );
+
+      generated.push({ recurringId: plan.id, documentId: docId, nextRunDate: nextDate, grandTotal: calc.grandTotal });
+    }
+
+    if (generated.length > 0) {
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'sales_recurring.run_due', entityType: 'recurring_invoices',
+        after: { count: generated.length, referenceDate: todayIso },
+        ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
+    }
+
+    return { referenceDate: todayIso, generatedCount: generated.length, generated };
+  });
+
+  return res.json(out);
 });
 
 // =========================================================================
@@ -854,14 +1026,31 @@ router.post('/purchases/documents/:id/approve', requireTenant, requirePermission
       }
     }
 
+    const autoJournal = await postAutoJournalEntry(client, {
+      companyId: t.companyId,
+      membershipId: t.membershipId,
+      journalCode: 'COMPRAS',
+      entryDate: String(doc.issue_date).slice(0, 10),
+      description: `Compra/Despesa aprovada — ${doc.supplier_doc_number ?? doc.doc_type}`,
+      reference: doc.supplier_doc_number ?? null,
+      sourceEntity: 'purchase_documents',
+      sourceId: id,
+      lines: [
+        { mappingKey: 'compras_gastos', debit: Number(doc.subtotal) + Number(doc.non_deductible_vat) },
+        { mappingKey: 'iva_dedutivel', debit: Number(doc.deductible_vat) },
+        { mappingKey: 'retencoes_pagar', credit: Number(doc.wht_amount) },
+        { mappingKey: 'fornecedores', credit: Number(doc.net_payable) },
+      ],
+    });
+
     await writeAuditLog(client, {
       companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
       action: sod.singleUserOverride ? 'purchase_doc.approve_single_user_override' : 'purchase_doc.approve',
       entityType: 'purchase_documents', entityId: id,
-      after: { status: 'approved', single_user_override: sod.singleUserOverride },
+      after: { status: 'approved', single_user_override: sod.singleUserOverride, autoJournal },
       reason: sod.reason ?? null, ipPrefix: req.ipPrefix, requestId: req.requestId,
     });
-    return { status: 200, document: upd.rows[0], singleUserOverride: sod.singleUserOverride };
+    return { status: 200, document: upd.rows[0], singleUserOverride: sod.singleUserOverride, autoJournal };
   });
 
   if (out.status !== 200) return res.status(out.status).json({ error: out.error });
@@ -887,13 +1076,43 @@ router.post('/purchases/documents/:id/mark-paid', requireTenant, requirePermissi
        VALUES ($1,$2,CURRENT_DATE,$3,'transferencia',$4,$5)`,
       [t.companyId, id, doc.net_payable, doc.supplier_doc_number ?? 'Pagamento', t.membershipId]
     );
+
+    const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Maputo' });
+    const autoTreasury = await recordAutoTreasuryMovement(client, {
+      companyId: t.companyId,
+      membershipId: t.membershipId,
+      movementType: 'saida',
+      movementDate: todayIso,
+      amount: Number(doc.net_payable),
+      method: 'transferencia',
+      description: `Pagamento fornecedor — ${doc.supplier_doc_number ?? doc.doc_type}`,
+      reference: doc.supplier_doc_number ?? null,
+      sourceEntity: 'purchase_documents',
+      sourceId: id,
+    });
+
+    const autoJournal = await postAutoJournalEntry(client, {
+      companyId: t.companyId,
+      membershipId: t.membershipId,
+      journalCode: 'TESOURARIA',
+      entryDate: todayIso,
+      description: `Pagamento fornecedor — ${doc.supplier_doc_number ?? doc.doc_type}`,
+      reference: doc.supplier_doc_number ?? null,
+      sourceEntity: 'purchase_documents_payment',
+      sourceId: id,
+      lines: [
+        { mappingKey: 'fornecedores', debit: Number(doc.net_payable) },
+        { mappingKey: 'caixa_bancos', credit: Number(doc.net_payable) },
+      ],
+    });
+
     await writeAuditLog(client, {
       companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
       action: 'purchase_doc.mark_paid', entityType: 'purchase_documents', entityId: id,
-      after: { status: 'paid', amount_paid: doc.net_payable },
+      after: { status: 'paid', amount_paid: doc.net_payable, autoTreasury, autoJournal },
       ipPrefix: req.ipPrefix, requestId: req.requestId,
     });
-    return { status: 200, document: upd.rows[0] };
+    return { status: 200, document: upd.rows[0], autoTreasury, autoJournal };
   });
   if (out.status !== 200) return res.status(out.status).json({ error: out.error });
   return res.json(out.document);

@@ -26,6 +26,9 @@ import {
   type AuthenticatedRequest,
 } from '../auth.ts';
 import { writeAuditLog } from '../audit.ts';
+import { z } from 'zod';
+import { ACCOUNTING_MAPPING_DEFINITIONS, ACCOUNTING_MAPPING_KEYS } from '../../shared/accountingMappings.ts';
+import { postAutoJournalEntry } from '../erpAutomation.ts';
 import { withTenantTransaction } from '../db.ts';
 
 const router = Router();
@@ -295,7 +298,7 @@ router.post('/treasury/statements/:lineId/reconcile', requireTenant, requirePerm
 router.get('/accounting/overview', requireTenant, requirePermission('contabilidade', 'can_view'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
   const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    const [accounts, entries, closures, assets, trialRes] = await Promise.all([
+    const [accounts, entries, closures, assets, trialRes, mappingsRes] = await Promise.all([
       client.query(`SELECT * FROM chart_of_accounts ORDER BY code ASC`),
       client.query(`SELECT * FROM journal_entries ORDER BY entry_date DESC, entry_number DESC LIMIT 50`),
       client.query(`SELECT * FROM accounting_period_closures ORDER BY period_month DESC`),
@@ -309,6 +312,11 @@ router.get('/accounting/overview', requireTenant, requirePermission('contabilida
          GROUP BY a.id, a.code, a.name, a.account_class
          HAVING COALESCE(SUM(l.debit), 0) <> 0 OR COALESCE(SUM(l.credit), 0) <> 0
          ORDER BY a.code ASC`
+      ),
+      client.query(
+        `SELECT m.mapping_key, m.account_id, a.code AS account_code, a.name AS account_name
+         FROM accounting_mappings m
+         JOIN chart_of_accounts a ON a.id = m.account_id`
       ),
     ]);
 
@@ -326,11 +334,72 @@ router.get('/accounting/overview', requireTenant, requirePermission('contabilida
       entries: entries.rows,
       closures: closures.rows,
       assets: assets.rows,
+      mappings: mappingsRes.rows,
       trialBalance,
       statements: computeFinancialStatements(trialBalance),
     };
   });
   return res.json(data);
+});
+
+router.get('/accounting/mappings', requireTenant, requirePermission('contabilidade', 'can_view'), async (req: AuthenticatedRequest, res) => {
+  const t = req.tenant!;
+  const rows = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    return (
+      await client.query(
+        `SELECT m.mapping_key, m.account_id, a.code AS account_code, a.name AS account_name
+         FROM accounting_mappings m
+         JOIN chart_of_accounts a ON a.id = m.account_id`
+      )
+    ).rows;
+  });
+  return res.json({ definitions: ACCOUNTING_MAPPING_DEFINITIONS, mappings: rows });
+});
+
+router.put('/accounting/mappings', requireTenant, requirePermission('contabilidade', 'can_approve'), async (req: AuthenticatedRequest, res) => {
+  const mappingSchema = z.object({
+    mappings: z.array(
+      z.object({
+        mapping_key: z.string().refine((k) => (ACCOUNTING_MAPPING_KEYS as string[]).includes(k), 'Chave de mapeamento inválida.'),
+        account_id: z.string().uuid().nullable(),
+      })
+    ),
+  });
+  const parsed = mappingSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Mapeamento inválido.' });
+  const t = req.tenant!;
+
+  const saved = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    for (const item of parsed.data.mappings) {
+      if (!item.account_id) {
+        await client.query(`DELETE FROM accounting_mappings WHERE mapping_key = $1`, [item.mapping_key]);
+      } else {
+        const chk = await client.query(`SELECT id FROM chart_of_accounts WHERE id = $1 LIMIT 1`, [item.account_id]);
+        if (!chk.rowCount) continue;
+        await client.query(
+          `INSERT INTO accounting_mappings (company_id, mapping_key, account_id)
+           VALUES ($1,$2,$3)
+           ON CONFLICT (company_id, mapping_key)
+           DO UPDATE SET account_id = EXCLUDED.account_id, updated_at = now()`,
+          [t.companyId, item.mapping_key, item.account_id]
+        );
+      }
+    }
+    await writeAuditLog(client, {
+      companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+      action: 'accounting_mappings.update', entityType: 'accounting_mappings',
+      after: { updatedCount: parsed.data.mappings.length },
+      ipPrefix: req.ipPrefix, requestId: req.requestId,
+    });
+    return (
+      await client.query(
+        `SELECT m.mapping_key, m.account_id, a.code AS account_code, a.name AS account_name
+         FROM accounting_mappings m
+         JOIN chart_of_accounts a ON a.id = m.account_id`
+      )
+    ).rows;
+  });
+  return res.json({ mappings: saved });
 });
 
 router.post('/accounting/accounts', requireTenant, requirePermission('contabilidade', 'can_create'), async (req: AuthenticatedRequest, res) => {
@@ -567,6 +636,57 @@ router.post('/accounting/assets', requireTenant, requirePermission('contabilidad
   }
 });
 
+router.post('/accounting/assets/depreciate-all', requireTenant, requirePermission('contabilidade', 'can_approve'), async (req: AuthenticatedRequest, res) => {
+  const t = req.tenant!;
+  const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Maputo' });
+
+  const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    const assetsRes = await client.query(`SELECT * FROM fixed_assets WHERE status = 'active' FOR UPDATE`);
+    let count = 0;
+    let totalAmount = 0;
+
+    for (const a of assetsRes.rows) {
+      const maxDep = Math.max(0, Number(a.acquisition_cost) - Number(a.residual_value));
+      const curAcc = Number(a.accumulated_depreciation);
+      if (curAcc >= maxDep - 0.01) continue;
+      const monthly = calculateMonthlyDepreciation(Number(a.acquisition_cost), Number(a.residual_value), Number(a.useful_life_months));
+      const actualDelta = Math.min(maxDep - curAcc, monthly);
+      if (actualDelta <= 0) continue;
+
+      const newAcc = Math.round((curAcc + actualDelta) * 100) / 100;
+      await client.query(`UPDATE fixed_assets SET accumulated_depreciation = $2 WHERE id = $1`, [a.id, newAcc]);
+
+      await postAutoJournalEntry(client, {
+        companyId: t.companyId,
+        membershipId: t.membershipId,
+        journalCode: 'AMORTIZACOES',
+        entryDate: todayIso,
+        description: `Amortização mensal — ${a.code} ${a.name}`,
+        reference: `AMORT-${todayIso.slice(0, 7)}`,
+        sourceEntity: 'fixed_assets',
+        sourceId: a.id,
+        lines: [
+          { mappingKey: 'amortizacoes_gasto', debit: actualDelta },
+          { mappingKey: 'amortizacoes_acumuladas', credit: actualDelta },
+        ],
+      });
+
+      count++;
+      totalAmount = Math.round((totalAmount + actualDelta) * 100) / 100;
+    }
+
+    await writeAuditLog(client, {
+      companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+      action: 'fixed_assets.depreciate_all', entityType: 'fixed_assets',
+      after: { count, totalAmount, period: todayIso.slice(0, 7) },
+      ipPrefix: req.ipPrefix, requestId: req.requestId,
+    });
+
+    return { count, totalAmount };
+  });
+  return res.json(out);
+});
+
 router.post('/accounting/assets/:id/depreciate', requireTenant, requirePermission('contabilidade', 'can_approve'), async (req: AuthenticatedRequest, res) => {
   const id = req.params.id;
   if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
@@ -579,10 +699,29 @@ router.post('/accounting/assets/:id/depreciate', requireTenant, requirePermissio
 
     const monthly = calculateMonthlyDepreciation(Number(a.acquisition_cost), Number(a.residual_value), Number(a.useful_life_months));
     const maxDep = Math.max(0, Number(a.acquisition_cost) - Number(a.residual_value));
-    const newAcc = Math.min(maxDep, Math.round((Number(a.accumulated_depreciation) + monthly) * 100) / 100);
+    const actualDelta = Math.max(0, Math.min(maxDep - Number(a.accumulated_depreciation), monthly));
+    const newAcc = Math.round((Number(a.accumulated_depreciation) + actualDelta) * 100) / 100;
 
     const upd = await client.query(`UPDATE fixed_assets SET accumulated_depreciation = $2 WHERE id = $1 RETURNING *`, [id, newAcc]);
-    return { status: 200, asset: upd.rows[0], monthlyAmount: monthly };
+    const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Maputo' });
+    let autoJournal = null;
+    if (actualDelta > 0) {
+      autoJournal = await postAutoJournalEntry(client, {
+        companyId: t.companyId,
+        membershipId: t.membershipId,
+        journalCode: 'AMORTIZACOES',
+        entryDate: todayIso,
+        description: `Amortização mensal — ${a.code} ${a.name}`,
+        reference: `AMORT-${todayIso.slice(0, 7)}`,
+        sourceEntity: 'fixed_assets',
+        sourceId: id,
+        lines: [
+          { mappingKey: 'amortizacoes_gasto', debit: actualDelta },
+          { mappingKey: 'amortizacoes_acumuladas', credit: actualDelta },
+        ],
+      });
+    }
+    return { status: 200, asset: upd.rows[0], monthlyAmount: actualDelta, autoJournal };
   });
   if (out.status !== 200) return res.status(out.status).json({ error: out.error });
   return res.json(out);

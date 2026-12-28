@@ -48,7 +48,8 @@ function getJwks() {
     cachedJwks = createRemoteJWKSet(new URL(jwksUrl));
     cachedJwksUrl = jwksUrl;
   }
-  const issuer = new URL(authBaseUrl).origin;
+  const origin = new URL(authBaseUrl).origin;
+  const issuer = origin === authBaseUrl ? origin : [origin, authBaseUrl];
   return { jwks: cachedJwks, issuer };
 }
 

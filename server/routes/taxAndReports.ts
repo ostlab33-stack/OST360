@@ -35,6 +35,7 @@ import {
 } from '../auth.ts';
 import { writeAuditLog } from '../audit.ts';
 import { sha256Hex } from '../crypto.ts';
+import { recordAutoTreasuryMovement } from '../erpAutomation.ts';
 import { withTenantTransaction } from '../db.ts';
 
 const router = Router();
@@ -874,6 +875,23 @@ router.patch('/taxes/obligations/:id/status', requireTenant, requirePermission('
         [id, status, externalReference ?? null, submittedDate ?? null, paidDate ?? null, notes ?? null, t.membershipId]
       );
 
+      let autoTreasury = null;
+      if (status === 'pago' && Number(updRes.rows[0].payable_amount ?? 0) > 0) {
+        const payDate = String(updRes.rows[0].paid_date ?? new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Maputo' })).slice(0, 10);
+        autoTreasury = await recordAutoTreasuryMovement(client, {
+          companyId: t.companyId,
+          membershipId: t.membershipId,
+          movementType: 'saida',
+          movementDate: payDate,
+          amount: Number(updRes.rows[0].payable_amount),
+          method: 'transferencia',
+          description: `Pagamento fiscal ${cur.tax_type} (${cur.period_key})`,
+          reference: updRes.rows[0].external_reference ?? `${cur.tax_type}-${cur.period_key}`,
+          sourceEntity: 'tax_obligations',
+          sourceId: id,
+        });
+      }
+
       await writeAuditLog(client, {
         companyId: t.companyId,
         actorMembershipId: t.membershipId,
@@ -882,7 +900,7 @@ router.patch('/taxes/obligations/:id/status', requireTenant, requirePermission('
         entityType: 'tax_obligation',
         entityId: id,
         before: { status: cur.status, external_reference: cur.external_reference },
-        after: { status, external_reference: updRes.rows[0].external_reference, single_user_override: singleUserOverride },
+        after: { status, external_reference: updRes.rows[0].external_reference, single_user_override: singleUserOverride, autoTreasury },
         reason: singleUserOverride ? 'Excepção auditada: único utilizador activo.' : null,
         ipPrefix: req.ipPrefix,
         requestId: req.requestId,

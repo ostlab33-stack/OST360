@@ -13,6 +13,7 @@ import {
 } from '../auth.ts';
 import { writeAuditLog } from '../audit.ts';
 import { decryptSensitive } from '../crypto.ts';
+import { postAutoJournalEntry, recordAutoTreasuryMovement } from '../erpAutomation.ts';
 import { withTenantTransaction } from '../db.ts';
 import type { LegalIrpsBracket } from '../../shared/types.ts';
 
@@ -780,6 +781,31 @@ router.post('/payroll/runs/:id/close', requireTenant, requirePermission('salario
       `UPDATE payroll_runs SET status = 'closed', closed_at = now() WHERE id = $1 RETURNING *`,
       [id]
     );
+    const totalNet = Number(run.total_net ?? 0);
+    const totalIrps = Number(run.total_irps ?? 0);
+    const totalInssEmp = Number(run.total_inss_employee ?? 0);
+    const totalInssEr = Number(run.total_inss_employer ?? 0);
+    const salaryExpense = Math.round((totalNet + totalIrps + totalInssEmp) * 100) / 100;
+    const totalInss = Math.round((totalInssEmp + totalInssEr) * 100) / 100;
+
+    const autoJournal = await postAutoJournalEntry(client, {
+      companyId: t.companyId,
+      membershipId: t.membershipId,
+      journalCode: 'SALARIOS',
+      entryDate: `${run.period_month}-28`,
+      description: `Processamento salarial ${run.period_month} (${run.run_type})`,
+      reference: `FOLHA-${run.period_month}`,
+      sourceEntity: 'payroll_runs',
+      sourceId: id,
+      lines: [
+        { mappingKey: 'salarios_gasto', debit: salaryExpense },
+        { mappingKey: 'inss_gasto_empresa', debit: totalInssEr },
+        { mappingKey: 'salarios_pagar', credit: totalNet },
+        { mappingKey: 'irps_pagar', credit: totalIrps },
+        { mappingKey: 'inss_pagar', credit: totalInss },
+      ],
+    });
+
     await writeAuditLog(client, {
       companyId: t.companyId,
       actorMembershipId: t.membershipId,
@@ -787,7 +813,7 @@ router.post('/payroll/runs/:id/close', requireTenant, requirePermission('salario
       action: 'payroll_run.close',
       entityType: 'payroll_runs',
       entityId: id,
-      after: u.rows[0],
+      after: { ...u.rows[0], autoJournal },
       ipPrefix: req.ipPrefix,
       requestId: req.requestId,
     });
@@ -814,6 +840,37 @@ router.post('/payroll/runs/:id/mark-paid', requireTenant, requirePermission('sal
       `UPDATE payroll_runs SET status = 'paid', paid_at = now() WHERE id = $1 RETURNING *`,
       [id]
     );
+    const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Maputo' });
+    const netAmount = Number(run.total_net ?? 0);
+
+    const autoTreasury = await recordAutoTreasuryMovement(client, {
+      companyId: t.companyId,
+      membershipId: t.membershipId,
+      movementType: 'saida',
+      movementDate: todayIso,
+      amount: netAmount,
+      method: 'transferencia',
+      description: `Pagamento de salários — ${run.period_month}`,
+      reference: `FOLHA-${run.period_month}`,
+      sourceEntity: 'payroll_runs',
+      sourceId: id,
+    });
+
+    const autoJournal = await postAutoJournalEntry(client, {
+      companyId: t.companyId,
+      membershipId: t.membershipId,
+      journalCode: 'TESOURARIA',
+      entryDate: todayIso,
+      description: `Liquidação salarial ${run.period_month}`,
+      reference: `FOLHA-${run.period_month}`,
+      sourceEntity: 'payroll_runs_payment',
+      sourceId: id,
+      lines: [
+        { mappingKey: 'salarios_pagar', debit: netAmount },
+        { mappingKey: 'caixa_bancos', credit: netAmount },
+      ],
+    });
+
     await writeAuditLog(client, {
       companyId: t.companyId,
       actorMembershipId: t.membershipId,
@@ -821,7 +878,7 @@ router.post('/payroll/runs/:id/mark-paid', requireTenant, requirePermission('sal
       action: 'payroll_run.mark_paid',
       entityType: 'payroll_runs',
       entityId: id,
-      after: u.rows[0],
+      after: { ...u.rows[0], autoTreasury, autoJournal },
       ipPrefix: req.ipPrefix,
       requestId: req.requestId,
     });

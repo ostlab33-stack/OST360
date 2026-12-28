@@ -332,6 +332,65 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
           severity: 'action',
           targetSection: 'contabilidade:plano',
         });
+      } else {
+        const mappingsReadyRes = await client.query(`SELECT to_regclass('public.accounting_mappings') IS NOT NULL AS ok`);
+        if (mappingsReadyRes.rows[0]?.ok) {
+          const mapCount = Number((await client.query(`SELECT count(*)::int AS c FROM accounting_mappings`)).rows[0]?.c ?? 0);
+          if (mapCount === 0) {
+            tasks.push({
+              id: 'accounting-mappings-missing',
+              title: 'Configurar ligação ERP (mapeamento contabilístico PGC)',
+              detail: 'Associe as contas do plano importado para activar os lançamentos automáticos de Vendas, POS, Compras e Salários.',
+              severity: 'warning',
+              targetSection: 'contabilidade:mapeamento',
+            });
+          }
+        }
+      }
+    }
+
+    // Alertas reais de facturação recorrente vencida
+    const recReadyRes = await client.query(`SELECT to_regclass('public.recurring_invoices') IS NOT NULL AS ok`);
+    if (recReadyRes.rows[0]?.ok) {
+      const dueRecRes = await client.query(
+        `SELECT count(*)::int AS c FROM recurring_invoices
+         WHERE is_active = true AND next_run_date <= CURRENT_DATE`
+      );
+      const cDueRec = Number(dueRecRes.rows[0]?.c ?? 0);
+      if (cDueRec > 0) {
+        tasks.push({
+          id: 'sales-recurring-due',
+          title: `${cDueRec} plano(s) de facturação recorrente vencido(s)`,
+          detail: 'Execute «Gerar facturas vencidas» em Vendas > Recorrentes para criar os rascunhos do período.',
+          severity: 'action',
+          targetSection: 'vendas:recorrentes',
+        });
+      }
+    }
+
+    // Alertas reais de turnos POS abertos
+    const posReadyRes = await client.query(`SELECT to_regclass('public.pos_shifts') IS NOT NULL AS ok`);
+    if (posReadyRes.rows[0]?.ok) {
+      const [openPosRes, oldPosRes] = await Promise.all([
+        client.query(`SELECT count(*)::int AS c FROM pos_shifts WHERE status = 'open'`),
+        client.query(
+          `SELECT count(*)::int AS c FROM pos_shifts
+           WHERE status = 'open' AND opened_at < (now() - interval '18 hours')`
+        ),
+      ]);
+      const cOpenPos = Number(openPosRes.rows[0]?.c ?? 0);
+      const cOldPos = Number(oldPosRes.rows[0]?.c ?? 0);
+      if (cOpenPos > 0) {
+        tasks.push({
+          id: 'pos-open-shifts',
+          title:
+            cOldPos > 0
+              ? `${cOpenPos} turno(s) de POS aberto(s) (${cOldPos} há mais de 18h)`
+              : `${cOpenPos} turno(s) de POS actualmente aberto(s)`,
+          detail: 'Verifique os movimentos de caixa e efectue o Fecho Z no fim do expediente.',
+          severity: cOldPos > 0 ? 'warning' : 'info',
+          targetSection: 'pos',
+        });
       }
     }
 

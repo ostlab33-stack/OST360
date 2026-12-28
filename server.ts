@@ -16,6 +16,7 @@ import hrRouter from './server/routes/hr.ts';
 import contractsRouter from './server/routes/contracts.ts';
 import payrollRouter from './server/routes/payroll.ts';
 import commercialRouter from './server/routes/commercial.ts';
+import posRouter from './server/routes/pos.ts';
 import financeRouter from './server/routes/finance.ts';
 import taxAndReportsRouter from './server/routes/taxAndReports.ts';
 import hrLifecycleRouter from './server/routes/hrLifecycle.ts';
@@ -154,6 +155,7 @@ export async function createApp({ includeFrontend = true }: { includeFrontend?: 
   app.use('/api', hrRouter);
   app.use('/api', payrollRouter);
   app.use('/api', commercialRouter);
+  app.use('/api', posRouter);
   app.use('/api', financeRouter);
   app.use('/api', taxAndReportsRouter);
   app.use('/api', hrLifecycleRouter);

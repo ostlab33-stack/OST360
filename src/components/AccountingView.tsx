@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { BookOpen, Building2, FileSpreadsheet, Lock, RotateCcw, Upload } from 'lucide-react';
+import { BookOpen, Building2, FileSpreadsheet, Link2, Lock, RotateCcw, Save, Upload } from 'lucide-react';
+import { ACCOUNTING_MAPPING_DEFINITIONS } from '../../shared/accountingMappings.ts';
 import {
   ACCOUNT_CLASSES,
   ACCOUNT_CLASS_LABELS,
@@ -10,7 +11,7 @@ import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import { apiRequest } from '../lib/api.ts';
 import { EmptyState, LoadingRows, SectionHeader, StateBanner } from './ui.tsx';
 
-export type AccountingTab = 'plano' | 'lancamentos' | 'demonstracoes' | 'activos' | 'fecho';
+export type AccountingTab = 'plano' | 'lancamentos' | 'demonstracoes' | 'activos' | 'mapeamento' | 'fecho';
 
 interface AccountingOverview {
   chartOfAccounts: Array<{
@@ -50,6 +51,12 @@ interface AccountingOverview {
     accountClass: AccountClass;
     totalDebit: number;
     totalCredit: number;
+  }>;
+  mappings?: Array<{
+    mapping_key: string;
+    account_id: string;
+    account_code: string;
+    account_name: string;
   }>;
   statements: {
     assets: number;
@@ -91,12 +98,19 @@ export function AccountingView({
     acquisition_cost: '', residual_value: '0', useful_life_months: '48',
   });
   const [closeMonth, setCloseMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [mappingDraft, setMappingDraft] = useState<Record<string, string>>({});
+  const [savingMappings, setSavingMappings] = useState(false);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
       const ov = await apiRequest<AccountingOverview>('/api/accounting/overview');
       setData(ov);
+      const nextMap: Record<string, string> = {};
+      for (const m of ov.mappings ?? []) {
+        nextMap[m.mapping_key] = m.account_id;
+      }
+      setMappingDraft(nextMap);
       const postable = ov.chartOfAccounts.filter((a) => a.is_postable);
       if (postable.length >= 2) {
         setEntryForm((p) => ({
@@ -214,6 +228,45 @@ export function AccountingView({
     }
   }
 
+  async function handleDepreciateAll() {
+    setMessage(null);
+    try {
+      const r = await apiRequest<{ count: number; totalAmount: number }>('/api/accounting/assets/depreciate-all', { method: 'POST' });
+      setMessage({
+        tone: r.count > 0 ? 'success' : 'info',
+        text:
+          r.count > 0
+            ? `${r.count} activo(s) amortizado(s) neste lote — total ${formatMzn(r.totalAmount)}.`
+            : 'Nenhum activo activo pendente de amortização.',
+      });
+      await loadOverview();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao processar amortizações em lote.' });
+    }
+  }
+
+  async function handleSaveMappings() {
+    setMessage(null);
+    setSavingMappings(true);
+    try {
+      await apiRequest('/api/accounting/mappings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          mappings: ACCOUNTING_MAPPING_DEFINITIONS.map((def) => ({
+            mapping_key: def.key,
+            account_id: mappingDraft[def.key] || null,
+          })),
+        }),
+      });
+      setMessage({ tone: 'success', text: 'Mapeamento contabilístico ERP guardado com sucesso.' });
+      await loadOverview();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao guardar mapeamento.' });
+    } finally {
+      setSavingMappings(false);
+    }
+  }
+
   async function handleClosePeriod(e: FormEvent) {
     e.preventDefault();
     setMessage(null);
@@ -234,6 +287,7 @@ export function AccountingView({
     { key: 'lancamentos', label: 'Diários e razão', icon: FileSpreadsheet },
     { key: 'demonstracoes', label: 'Balancete e demonstrações', icon: Building2 },
     { key: 'activos', label: 'Activos fixos', icon: Building2 },
+    { key: 'mapeamento', label: 'Ligação ERP', icon: Link2 },
     { key: 'fecho', label: 'Fecho de período', icon: Lock },
   ];
 
@@ -444,6 +498,17 @@ export function AccountingView({
                   <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[40px]">Registar activo</button>
                 </form>
               )}
+              {data.assets.length > 0 && perms?.can_approve && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void handleDepreciateAll()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 min-h-[40px]"
+                  >
+                    Processar amortizações do mês
+                  </button>
+                </div>
+              )}
               {data.assets.length === 0 ? (
                 <EmptyState title="Sem activos fixos" description="Registe viaturas, equipamentos ou edifícios para controlar amortizações e mais-valias." />
               ) : (
@@ -474,6 +539,73 @@ export function AccountingView({
                       ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'mapeamento' && (
+            <div className="space-y-6">
+              <StateBanner
+                tone="info"
+                message="Configure a ligação automática entre os módulos operacionais (Vendas, POS, Compras, Tesouraria, Salários e Activos Fixos) e as contas reais do seu plano PGC importado. O sistema não inventa códigos de contas."
+              />
+
+              {data.chartOfAccounts.filter((a) => a.is_postable).length === 0 ? (
+                <EmptyState
+                  title="Importe primeiro o plano de contas"
+                  description="Carregue o ficheiro PGC-NIRF ou PGC-PE no separador Plano de contas para poder associar as contas de integração automática."
+                />
+              ) : (
+                <div className="space-y-5">
+                  {Array.from(new Set(ACCOUNTING_MAPPING_DEFINITIONS.map((d) => d.group))).map((group) => (
+                    <div key={group} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="px-5 py-3 bg-slate-50 border-b border-slate-200">
+                        <h3 className="text-sm font-semibold text-slate-900">{group}</h3>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {ACCOUNTING_MAPPING_DEFINITIONS.filter((d) => d.group === group).map((def) => (
+                          <div key={def.key} className="px-5 py-3.5 grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                            <div className="md:col-span-6">
+                              <p className="text-sm font-medium text-slate-900">{def.label}</p>
+                              <p className="text-xs text-slate-500">{def.description}</p>
+                            </div>
+                            <div className="md:col-span-6">
+                              <select
+                                disabled={!perms?.can_approve}
+                                value={mappingDraft[def.key] ?? ''}
+                                onChange={(e) => setMappingDraft((prev) => ({ ...prev, [def.key]: e.target.value }))}
+                                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px] disabled:bg-slate-50"
+                              >
+                                <option value="">— Não associada —</option>
+                                {data.chartOfAccounts
+                                  .filter((a) => a.is_postable)
+                                  .map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      {a.code} · {a.name} ({ACCOUNT_CLASS_LABELS[a.account_class]})
+                                    </option>
+                                  ))}
+                              </select>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+
+                  {perms?.can_approve && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={savingMappings}
+                        onClick={() => void handleSaveMappings()}
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 disabled:opacity-60 min-h-[42px]"
+                      >
+                        <Save className="w-4 h-4" />
+                        {savingMappings ? 'A guardar...' : 'Guardar mapeamento'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

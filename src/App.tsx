@@ -17,6 +17,7 @@ import {
   Search,
   Settings,
   ShoppingCart,
+  Store,
   Users,
   UserCircle,
   Wallet,
@@ -38,6 +39,7 @@ import { SettingsView, type SettingsTab } from './components/SettingsView.tsx';
 import { PeopleView, type PeopleTab } from './components/PeopleView.tsx';
 import { PayrollView, type PayrollTab } from './components/PayrollView.tsx';
 import { SalesView, type SalesTab } from './components/SalesView.tsx';
+import { PosView } from './components/PosView.tsx';
 import { PurchasesStockView, type PurchasesTab } from './components/PurchasesStockView.tsx';
 import { TreasuryView, type TreasuryTab } from './components/TreasuryView.tsx';
 import { AccountingView, type AccountingTab } from './components/AccountingView.tsx';
@@ -50,6 +52,7 @@ const MODULE_ICONS: Record<string, typeof Home> = {
   inicio: Home,
   pessoas: Users,
   salarios: Calculator,
+  pos: Store,
   vendas: FileSpreadsheet,
   compras: ShoppingCart,
   dinheiro: Wallet,
@@ -67,7 +70,7 @@ const NAV_SECTIONS: Array<{
 }> = [
   { key: 'geral', label: 'GERAL', icon: LayoutDashboard, modules: ['inicio'] },
   { key: 'pessoas', label: 'GESTÃO DE PESSOAS', icon: Users, modules: ['pessoas', 'salarios'] },
-  { key: 'operacoes', label: 'OPERAÇÕES', icon: Briefcase, modules: ['vendas', 'compras'] },
+  { key: 'operacoes', label: 'OPERAÇÕES', icon: Briefcase, modules: ['pos', 'vendas', 'compras'] },
   { key: 'financeiro', label: 'FINANCEIRO', icon: Wallet, modules: ['dinheiro', 'contabilidade', 'impostos'] },
   { key: 'analise', label: 'ANÁLISE', icon: BarChart3, modules: ['relatorios'] },
   { key: 'administracao', label: 'ADMINISTRAÇÃO', icon: Settings, modules: ['definicoes'] },
@@ -113,6 +116,11 @@ const HELP_BY_MODULE: Record<string, Array<{ q: string; a: string }>> = {
     { q: 'Posso editar uma folha depois de fechada?', a: 'Não. As folhas fechadas ou pagas ficam protegidas. Para correcções, crie uma folha de rectificação ligada à folha original.' },
     { q: 'Quando devem ser entregues IRPS e INSS?', a: 'O INSS (3% trabalhador + 4% empresa) entrega-se até ao dia 10 do mês seguinte. O IRPS retido na fonte entrega-se até ao dia 20 do mês seguinte.' },
     { q: 'O que vê um colaborador no portal?', a: 'Apenas os seus próprios recibos fechados ou pagos e a sua declaração anual de rendimentos.' },
+  ],
+  pos: [
+    { q: 'Como usar leitor de código de barras?', a: 'Coloque o cursor no campo de pesquisa no Balcão de venda e passe o código de barras. Ao premir Enter o artigo entra automaticamente no carrinho.' },
+    { q: 'Qual é a diferença entre Relatório X e Fecho Z?', a: 'O Relatório X é uma leitura parcial sem fechar o turno. O Fecho Z encerra o turno, regista o numerário contado e apura quebras ou sobras.' },
+    { q: 'Suporta pagamentos mistos?', a: 'Sim. Pode combinar Numerário, M-Pesa, e-Mola, mKesh, Cartão/POS e Transferência numa mesma venda, com cálculo automático de troco em numerário.' },
   ],
   vendas: [
     { q: 'Posso editar ou apagar uma factura emitida?', a: 'Não. Depois de emitida com numeração sequencial, fica protegida. Use uma Nota de crédito para anular ou rectificar.' },
@@ -332,6 +340,12 @@ export default function App() {
       const sub = section.slice('salarios:'.length) as PayrollTab;
       setActiveModule('salarios');
       setPayrollTab(sub);
+      setSearchQuery('');
+      setSearchResults([]);
+      return;
+    }
+    if (section === 'pos') {
+      setActiveModule('pos');
       setSearchQuery('');
       setSearchResults([]);
       return;
@@ -1030,6 +1044,10 @@ export default function App() {
             />
           )}
 
+          {activeModule === 'pos' && (
+            <PosView session={session} />
+          )}
+
           {activeModule === 'vendas' && (
             <SalesView
               session={session}
@@ -1087,6 +1105,7 @@ export default function App() {
             activeModule !== 'definicoes' &&
             activeModule !== 'pessoas' &&
             activeModule !== 'salarios' &&
+            activeModule !== 'pos' &&
             activeModule !== 'vendas' &&
             activeModule !== 'compras' &&
             activeModule !== 'dinheiro' &&
