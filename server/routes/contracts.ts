@@ -77,6 +77,14 @@ const terminationSchema = z.object({
   reason: z.string().trim().min(3).max(500),
 });
 
+const contractSettingsSchema = z.object({
+  auto_renewal_enabled: z.boolean().optional(),
+  alerts_enabled: z.boolean().optional(),
+}).strict().refine(
+  (value) => value.auto_renewal_enabled !== undefined || value.alerts_enabled !== undefined,
+  'Seleccione uma preferência para actualizar.'
+);
+
 interface TenantEmployee {
   id: string;
   employee_code: string;
@@ -201,6 +209,7 @@ function toAlertInput(row: Record<string, unknown>): ContractAlertInput {
       : null,
     status: String(row.status),
     has_document: Boolean(row.contract_file_id),
+    alerts_enabled: row.alerts_enabled !== false,
   };
 }
 
@@ -216,6 +225,7 @@ async function synchronizeContractAlerts(
   const contract = contractRes.rows[0];
   if (!contract) return;
 
+  const alertsEnabled = contract.alerts_enabled !== false;
   const plans = buildContractAlertPlans(toAlertInput(contract));
   const plannedKeys = new Set(plans.map((plan) => `${plan.type}:${plan.dueDate}`));
   for (const plan of plans) {
@@ -225,20 +235,24 @@ async function synchronizeContractAlerts(
        ON CONFLICT (company_id, contract_id, alert_type, due_date)
        DO UPDATE SET
          status = CASE
-           WHEN contract_alerts.event_date IS DISTINCT FROM EXCLUDED.event_date THEN 'por_tratar'
+           WHEN contract_alerts.event_date IS DISTINCT FROM EXCLUDED.event_date
+             OR contract_alerts.resolution_reason = 'alertas_desactivados' THEN 'por_tratar'
            ELSE contract_alerts.status
          END,
          event_date = EXCLUDED.event_date,
          resolution_reason = CASE
-           WHEN contract_alerts.event_date IS DISTINCT FROM EXCLUDED.event_date THEN NULL
+           WHEN contract_alerts.event_date IS DISTINCT FROM EXCLUDED.event_date
+             OR contract_alerts.resolution_reason = 'alertas_desactivados' THEN NULL
            ELSE contract_alerts.resolution_reason
          END,
          resolved_by_membership_id = CASE
-           WHEN contract_alerts.event_date IS DISTINCT FROM EXCLUDED.event_date THEN NULL
+           WHEN contract_alerts.event_date IS DISTINCT FROM EXCLUDED.event_date
+             OR contract_alerts.resolution_reason = 'alertas_desactivados' THEN NULL
            ELSE contract_alerts.resolved_by_membership_id
          END,
          resolved_at = CASE
-           WHEN contract_alerts.event_date IS DISTINCT FROM EXCLUDED.event_date THEN NULL
+           WHEN contract_alerts.event_date IS DISTINCT FROM EXCLUDED.event_date
+             OR contract_alerts.resolution_reason = 'alertas_desactivados' THEN NULL
            ELSE contract_alerts.resolved_at
          END`,
       [companyId, contractId, plan.type, plan.dueDate, plan.eventDate]
@@ -256,9 +270,11 @@ async function synchronizeContractAlerts(
     if (!plannedKeys.has(key)) {
       await client.query(
         `UPDATE contract_alerts
-         SET status = 'resolvido', resolution_reason = 'contrato_alterado', resolved_at = now()
+         SET status = 'resolvido',
+             resolution_reason = CASE WHEN $2 THEN 'contrato_alterado' ELSE 'alertas_desactivados' END,
+             resolved_at = now()
          WHERE id = $1`,
-        [alert.id]
+        [alert.id, alertsEnabled]
       );
     }
   }
@@ -612,7 +628,7 @@ async function prepareBulkImport(
         ),
         client.query(
           `SELECT c.id, upper(e.employee_code) AS employee_code
-           FROM employment_contracts c JOIN employees e ON e.id = c.employee_id
+           FROM employment_contracts c JOIN employees e ON e.id = c.employee_id AND e.company_id = c.company_id
            WHERE c.company_id = $1 AND c.status = 'active' AND upper(e.employee_code) = ANY($2::text[])`,
           [tenant.companyId, [...codes]]
         ),
@@ -762,6 +778,7 @@ router.get('/hr/contracts/export', requireTenant, requirePermission('pessoas', '
               c.probation_duration_value, c.probation_duration_unit,
               c.justification, c.work_location, c.probation_in_writing,
               c.probation_end_date::text AS probation_end_date,
+              c.auto_renewal_enabled, c.alerts_enabled,
               f.original_name AS document_name, c.notes
        FROM employment_contracts c
        JOIN employees e ON e.id = c.employee_id AND e.company_id = c.company_id
@@ -794,6 +811,8 @@ router.get('/hr/contracts/export', requireTenant, requirePermission('pessoas', '
     { header: 'Estado', key: 'status', width: 16 },
     { header: 'Fim do período probatório', key: 'probation_end_date', width: 22 },
     { header: 'Ficheiro do contrato', key: 'document_name', width: 30 },
+    { header: 'Auto-renovação pretendida', key: 'auto_renewal_enabled', width: 26 },
+    { header: 'Alertas activos', key: 'alerts_enabled', width: 18 },
   ];
   sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F5C4D' } };
@@ -819,6 +838,8 @@ router.get('/hr/contracts/export', requireTenant, requirePermission('pessoas', '
       status: ({ active: 'Activo', expired: 'Terminado', terminated: 'Cessado', renewed: 'Renovado' } as Record<string, string>)[row.status] ?? row.status,
       probation_in_writing: row.probation_in_writing ? 'Sim' : 'Não',
       probation_end_date: toExcelDate(row.probation_end_date),
+      auto_renewal_enabled: row.auto_renewal_enabled ? 'Sim' : 'Não',
+      alerts_enabled: row.alerts_enabled ? 'Sim' : 'Não',
     });
   }
   for (const column of [3, 4, 17]) {
@@ -826,7 +847,7 @@ router.get('/hr/contracts/export', requireTenant, requirePermission('pessoas', '
   }
   sheet.getColumn(7).numFmt = '#,##0.00';
   sheet.getColumn(9).numFmt = '0.0';
-  if (rows.length > 0) sheet.autoFilter = { from: 'A1', to: `R${rows.length + 1}` };
+  if (rows.length > 0) sheet.autoFilter = { from: 'A1', to: `T${rows.length + 1}` };
   const buffer = await workbook.xlsx.writeBuffer();
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', 'attachment; filename="contratos.xlsx"');
@@ -999,27 +1020,20 @@ router.get('/hr/contracts', requireTenant, requirePermission('pessoas', 'can_vie
   if (search) {
     params.push(`%${search}%`);
     const p = `$${params.length}`;
-    conditions.push(`(e.full_name ILIKE ${p} OR e.employee_code ILIKE ${p})`);
+    conditions.push(`(
+      e.full_name ILIKE ${p} OR e.employee_code ILIKE ${p} OR e.nuit ILIKE ${p}
+      OR jt.name ILIKE ${p} OR d.name ILIKE ${p}
+    )`);
   }
   const type = queryValue(req.query.contractType);
-  if (['sem_termo', 'prazo_certo', 'prazo_incerto'].includes(type)) {
+  if (['sem_termo', 'prazo_certo', 'prazo_incerto', 'tempo_parcial', 'prestacao_servicos'].includes(type)) {
     params.push(type);
     conditions.push(`c.contract_type = $${params.length}`);
   }
-  const startFrom = queryValue(req.query.startFrom);
-  const startTo = queryValue(req.query.startTo);
-  const endFrom = queryValue(req.query.endFrom);
-  const endTo = queryValue(req.query.endTo);
-  for (const [value, expression] of [
-    [startFrom, `c.start_date >=`],
-    [startTo, `c.start_date <=`],
-    [endFrom, `c.end_date >=`],
-    [endTo, `c.end_date <=`],
-  ] as const) {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-      params.push(value);
-      conditions.push(`${expression} $${params.length}`);
-    }
+  const departmentId = queryValue(req.query.departmentId);
+  if (isUuid(departmentId)) {
+    params.push(departmentId);
+    conditions.push(`e.department_id = $${params.length}`);
   }
   const document = queryValue(req.query.document);
   if (document === 'com_documento') conditions.push('c.contract_file_id IS NOT NULL');
@@ -1028,6 +1042,8 @@ router.get('/hr/contracts', requireTenant, requirePermission('pessoas', 'can_vie
   const state = queryValue(req.query.state);
   if (state === 'ativos') conditions.push(`c.status = 'active' AND (c.end_date IS NULL OR c.end_date >= '${today}')`);
   if (state === 'terminam_30_dias') conditions.push(`c.status = 'active' AND c.end_date BETWEEN '${today}' AND '${thirtyDays}'`);
+  if (state === 'expirados') conditions.push(`(c.status = 'expired' OR (c.status = 'active' AND c.end_date < '${today}'))`);
+  if (state === 'sem_termo') conditions.push(`c.status = 'active' AND c.contract_type = 'sem_termo'`);
   if (state === 'probatorio') conditions.push(`c.status = 'active' AND c.start_date <= '${today}' AND c.probation_end_date >= '${today}'`);
   if (state === 'sem_documento') conditions.push(`c.status = 'active' AND c.contract_file_id IS NULL`);
   const status = queryValue(req.query.status);
@@ -1037,6 +1053,17 @@ router.get('/hr/contracts', requireTenant, requirePermission('pessoas', 'can_vie
   }
 
   const whereSql = conditions.join(' AND ');
+  const sortBy = queryValue(req.query.sortBy);
+  const sortDirection = queryValue(req.query.sortDirection).toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+  const sortColumn = ({
+    end_date: 'c.end_date',
+    name: 'e.full_name',
+    salary: 'c.base_salary',
+    start_date: 'c.start_date',
+  } as Record<string, string>)[sortBy] ?? 'c.end_date';
+  const orderSql = sortBy === 'end_date'
+    ? `${sortColumn} ${sortDirection} NULLS LAST, e.full_name ASC`
+    : `${sortColumn} ${sortDirection}, e.full_name ASC`;
   const dateParamIndex = params.length + 1;
   const limitParamIndex = params.length + 2;
   const offsetParamIndex = params.length + 3;
@@ -1050,7 +1077,8 @@ router.get('/hr/contracts', requireTenant, requirePermission('pessoas', 'can_vie
     async (client) => {
       const [listRes, countRes, kpiRes] = await Promise.all([
         client.query(
-          `SELECT c.*, e.full_name AS employee_name, e.employee_code,
+          `SELECT c.*, e.full_name AS employee_name, e.employee_code, e.email AS employee_email,
+                  d.name AS department_name, jt.name AS job_title_name,
                   c.category_snapshot AS category,
                   f.original_name AS document_name, f.mime_type AS document_mime_type,
                   CASE
@@ -1058,26 +1086,33 @@ router.get('/hr/contracts', requireTenant, requirePermission('pessoas', 'can_vie
                     ELSE c.status
                   END AS display_status
            FROM employment_contracts c
-           JOIN employees e ON e.id = c.employee_id
-           LEFT JOIN company_files f ON f.id = c.contract_file_id
+           JOIN employees e ON e.id = c.employee_id AND e.company_id = c.company_id
+           LEFT JOIN departments d ON d.id = e.department_id AND d.company_id = e.company_id
+           LEFT JOIN job_titles jt ON jt.id = e.job_title_id AND jt.company_id = e.company_id
+           LEFT JOIN company_files f ON f.id = c.contract_file_id AND f.company_id = c.company_id
            WHERE ${whereSql}
-           ORDER BY c.start_date DESC, e.full_name ASC
+           ORDER BY ${orderSql}
            LIMIT $${limitParamIndex} OFFSET $${offsetParamIndex}`,
           [...params, today, pageSize, (page - 1) * pageSize]
         ),
         client.query(
           `SELECT count(*)::int AS total
-           FROM employment_contracts c JOIN employees e ON e.id = c.employee_id
+           FROM employment_contracts c JOIN employees e ON e.id = c.employee_id AND e.company_id = c.company_id
+           LEFT JOIN departments d ON d.id = e.department_id AND d.company_id = e.company_id
+           LEFT JOIN job_titles jt ON jt.id = e.job_title_id AND jt.company_id = e.company_id
            WHERE ${whereSql}`,
           params
         ),
         client.query(
           `SELECT
+             count(*)::int AS total,
              count(*) FILTER (WHERE c.status = 'active' AND (c.end_date IS NULL OR c.end_date >= $${kpiTodayParam}))::int AS active,
              count(*) FILTER (WHERE c.status = 'active' AND c.end_date BETWEEN $${kpiTodayParam} AND $${kpiThirtyDaysParam})::int AS ending_30,
+             count(*) FILTER (WHERE c.status = 'expired' OR (c.status = 'active' AND c.end_date < $${kpiTodayParam}))::int AS expired,
+             count(*) FILTER (WHERE c.status = 'active' AND c.contract_type = 'sem_termo')::int AS permanent,
              count(*) FILTER (WHERE c.status = 'active' AND c.start_date <= $${kpiTodayParam} AND c.probation_end_date >= $${kpiTodayParam})::int AS probation,
              count(*) FILTER (WHERE c.status = 'active' AND c.contract_file_id IS NULL)::int AS without_document
-           FROM employment_contracts c JOIN employees e ON e.id = c.employee_id
+           FROM employment_contracts c JOIN employees e ON e.id = c.employee_id AND e.company_id = c.company_id
            WHERE c.company_id = $1${kpiScope ? ` AND ${kpiScope}` : ''}`,
           kpiParams
         ),
@@ -1089,8 +1124,11 @@ router.get('/hr/contracts', requireTenant, requirePermission('pessoas', 'can_vie
         pageSize,
         today,
         indicators: {
+          total: Number(kpiRes.rows[0]?.total ?? 0),
           active: Number(kpiRes.rows[0]?.active ?? 0),
           ending_30: Number(kpiRes.rows[0]?.ending_30 ?? 0),
+          expired: Number(kpiRes.rows[0]?.expired ?? 0),
+          permanent: Number(kpiRes.rows[0]?.permanent ?? 0),
           probation: Number(kpiRes.rows[0]?.probation ?? 0),
           without_document: Number(kpiRes.rows[0]?.without_document ?? 0),
         },
@@ -1252,7 +1290,8 @@ router.patch('/hr/contracts/:id', requireTenant, requirePermission('pessoas', 'c
                weekly_hours = $8, base_salary = $9, notes = $10,
                category_snapshot = $11, justification = $12, work_location = $13,
                salary_periodicity = $14, probation_duration_value = $15,
-               probation_duration_unit = $16, fixed_term_exception_applied = $17
+               probation_duration_unit = $16, fixed_term_exception_applied = $17,
+               auto_renewal_enabled = auto_renewal_enabled AND $3 = 'prazo_certo' AND $5 IS NOT NULL
            WHERE id = $1 AND company_id = $2 RETURNING *`,
           [
             id, tenant.companyId, data.contract_type, data.start_date, data.end_date || null,
@@ -1286,6 +1325,69 @@ router.patch('/hr/contracts/:id', requireTenant, requirePermission('pessoas', 'c
     if (error instanceof ContractRuleError) return res.status(400).json({ error: error.message });
     throw error;
   }
+});
+
+router.patch('/hr/contracts/:id/settings', requireTenant, requirePermission('pessoas', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = contractSettingsSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Preferências inválidas.' });
+  const tenant = req.tenant!;
+  const params: unknown[] = [id, tenant.companyId];
+  const scope = addTenantScope(tenant, params, 'e');
+  const scopeSql = scope ? ` AND ${scope}` : '';
+  const result = await withTenantTransaction(
+    { companyId: tenant.companyId, membershipId: tenant.membershipId },
+    async (client) => {
+      const beforeRes = await client.query(
+        `SELECT c.*
+         FROM employment_contracts c
+         JOIN employees e ON e.id = c.employee_id AND e.company_id = c.company_id
+         WHERE c.id = $1 AND c.company_id = $2${scopeSql}
+         FOR UPDATE OF c`,
+        params
+      );
+      const before = beforeRes.rows[0];
+      if (!before) return null;
+      if (before.status !== 'active') throw new ContractRuleError('Só é possível alterar preferências de contratos activos.');
+
+      const autoRenewalEnabled = parsed.data.auto_renewal_enabled ?? before.auto_renewal_enabled;
+      if (autoRenewalEnabled && (before.contract_type !== 'prazo_certo' || !before.end_date)) {
+        throw new ContractRuleError('A preferência de renovação só se aplica a contratos a prazo certo com data de fim.');
+      }
+
+      const updatedRes = await client.query(
+        `UPDATE employment_contracts
+         SET auto_renewal_enabled = $3, alerts_enabled = $4
+         WHERE id = $1 AND company_id = $2
+         RETURNING *`,
+        [
+          id,
+          tenant.companyId,
+          autoRenewalEnabled,
+          parsed.data.alerts_enabled ?? before.alerts_enabled,
+        ]
+      );
+      if (parsed.data.alerts_enabled !== undefined) {
+        await synchronizeContractAlerts(client, tenant.companyId, id);
+      }
+      await writeAuditLog(client, {
+        companyId: tenant.companyId,
+        actorMembershipId: tenant.membershipId,
+        actorEmail: tenant.email,
+        action: 'contract.settings_update',
+        entityType: 'employment_contracts',
+        entityId: id,
+        before,
+        after: updatedRes.rows[0],
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return updatedRes.rows[0];
+    }
+  );
+  if (!result) return res.status(404).json({ error: 'Contrato não encontrado.' });
+  return res.json(result);
 });
 
 router.post('/hr/contracts/:id/amendments', requireTenant, requirePermission('pessoas', 'can_edit'), async (req: AuthenticatedRequest, res) => {

@@ -460,6 +460,11 @@ export interface ContractRecord {
   salary_periodicity?: 'mensal' | 'quinzenal' | 'semanal';
   contract_file_id?: string | null;
   document_name?: string | null;
+  auto_renewal_enabled?: boolean;
+  alerts_enabled?: boolean;
+  department_name?: string | null;
+  job_title_name?: string | null;
+  employee_email?: string | null;
   display_status?: 'active' | 'expired' | 'terminated' | 'renewed';
   created_at: string;
 }

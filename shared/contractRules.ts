@@ -23,6 +23,7 @@ export interface ContractAlertInput {
   probation_duration_unit: ProbationUnit | null;
   status: string;
   has_document: boolean;
+  alerts_enabled?: boolean;
 }
 
 function utcDate(value: string): Date {
@@ -120,7 +121,7 @@ export function isFixedTermExceptionEligible(input: {
 }
 
 export function buildContractAlertPlans(contract: ContractAlertInput): ContractAlertPlan[] {
-  if (contract.status !== 'active') return [];
+  if (contract.status !== 'active' || contract.alerts_enabled === false) return [];
   const plans: ContractAlertPlan[] = [];
 
   if (contract.contract_type === 'prazo_certo' && contract.end_date) {

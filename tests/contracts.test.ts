@@ -47,7 +47,7 @@ test('não cria alertas para contratos inactivos e distingue o prazo de aviso', 
   });
   assert.deepEqual(inactive, []);
 
-  const longContract = buildContractAlertPlans({
+  const longContractInput = {
     contract_type: 'prazo_certo',
     start_date: '2025-01-01',
     end_date: '2026-03-01',
@@ -56,11 +56,13 @@ test('não cria alertas para contratos inactivos e distingue o prazo de aviso', 
     probation_duration_unit: null,
     status: 'active',
     has_document: true,
-  });
+  };
+  const longContract = buildContractAlertPlans(longContractInput);
   assert.deepEqual(
     longContract.filter((plan) => plan.type === 'aviso_nao_renovacao').map((plan) => plan.dueDate).sort(),
     ['2026-01-15', '2026-01-23', '2026-01-30']
   );
+  assert.deepEqual(buildContractAlertPlans({ ...longContractInput, alerts_enabled: false }), []);
 });
 
 test('aplica a excepção de PME só até 100 trabalhadores e durante os primeiros oito anos', () => {

@@ -1014,6 +1014,9 @@ router.post('/hr/employees', requireTenant, requirePermission('pessoas', 'can_cr
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados de colaborador inválidos.' });
   }
+  if (!parsed.data.department_id) {
+    return res.status(400).json({ error: 'Seleccione o departamento do colaborador.' });
+  }
   const t = req.tenant!;
   const d = parsed.data;
 

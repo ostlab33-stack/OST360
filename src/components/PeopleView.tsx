@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Bell, Briefcase, Calculator, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, Download, Eye, FileText, Lock, Pencil, Plus, Search, Target, Upload, UserCheck, Users, UserX, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, Bell, Briefcase, Building2, Calculator, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Eye, FileSpreadsheet, FileText, Lock, Paperclip, Pencil, Plus, RefreshCw, Search, ShieldCheck, Target, Trash2, Upload, UserCheck, Users, UserX, X } from 'lucide-react';
 import {
   ATTENDANCE_STATUSES,
   ATTENDANCE_STATUS_LABELS,
@@ -126,8 +126,11 @@ interface ContractEmployeeOption {
 }
 
 interface ContractIndicators {
+  total: number;
   active: number;
   ending_30: number;
+  expired: number;
+  permanent: number;
   probation: number;
   without_document: number;
 }
@@ -163,13 +166,10 @@ interface ContractImportPreview {
 const CONTRACT_FILTERS_EMPTY = {
   search: '',
   contractType: '',
-  startFrom: '',
-  startTo: '',
-  endFrom: '',
-  endTo: '',
-  status: '',
-  document: '',
+  departmentId: '',
   state: '',
+  sortBy: 'end_date',
+  sortDirection: 'asc',
 };
 
 const EMPTY_EMPLOYEE_FORM: EmployeeFormState = {
@@ -403,9 +403,9 @@ function EmployeeFormFields({
       <section className="space-y-3">
         <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Organização</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <FormField label="Departamento">
-            <select value={form.department_id} onChange={(e) => set('department_id', e.target.value)} className={inputClass}>
-              <option value="">Não atribuído</option>
+          <FormField label={editing ? 'Departamento' : 'Departamento *'} error={errors.department_id}>
+            <select required={!editing} value={form.department_id} onChange={(e) => set('department_id', e.target.value)} className={inputClass}>
+              <option value="">{editing ? 'Não atribuído' : 'Seleccione o departamento'}</option>
               {lookups.departments.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
           </FormField>
@@ -596,14 +596,18 @@ export function PeopleView({
   } | null>(null);
   const [employeeImportLoading, setEmployeeImportLoading] = useState(false);
   const [employeeImportStage, setEmployeeImportStage] = useState<'preview' | 'commit' | null>(null);
+  const [employeeActionsOpen, setEmployeeActionsOpen] = useState(false);
 
   // Contratos
   const [contracts, setContracts] = useState<ContractRecord[]>([]);
   const [contractTotal, setContractTotal] = useState(0);
   const [contractPage, setContractPage] = useState(1);
   const [contractIndicators, setContractIndicators] = useState<ContractIndicators>({
+    total: 0,
     active: 0,
     ending_30: 0,
+    expired: 0,
+    permanent: 0,
     probation: 0,
     without_document: 0,
   });
@@ -619,6 +623,8 @@ export function PeopleView({
   const [contractSaving, setContractSaving] = useState(false);
   const [contractFormError, setContractFormError] = useState<string | null>(null);
   const [contractDocumentBusy, setContractDocumentBusy] = useState(false);
+  const [contractPreferenceBusy, setContractPreferenceBusy] = useState<Record<string, boolean>>({});
+  const [contractViewTarget, setContractViewTarget] = useState<ContractRecord | null>(null);
   const [contractTerminationTarget, setContractTerminationTarget] = useState<ContractRecord | null>(null);
   const [contractTerminationForm, setContractTerminationForm] = useState({
     termination_date: maputoToday(),
@@ -748,7 +754,7 @@ export function PeopleView({
     setMessage(null);
     try {
       if (tab === 'contratos') {
-        await loadContracts();
+        await Promise.all([loadContracts(), loadLookups()]);
         return;
       }
       await loadEmployees();
@@ -1018,6 +1024,25 @@ export function PeopleView({
     }
   }
 
+  async function updateContractPreference(
+    contract: ContractRecord,
+    preference: { auto_renewal_enabled?: boolean; alerts_enabled?: boolean }
+  ) {
+    setContractPreferenceBusy((current) => ({ ...current, [contract.id]: true }));
+    try {
+      await apiRequest(`/api/hr/contracts/${contract.id}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify(preference),
+      });
+      await loadContracts();
+      setMessage({ tone: 'success', text: 'Preferência do contrato actualizada.' });
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível actualizar a preferência.' });
+    } finally {
+      setContractPreferenceBusy((current) => ({ ...current, [contract.id]: false }));
+    }
+  }
+
   async function openContractDocument(fileId: string | null | undefined, filename: string | null | undefined) {
     if (!fileId) return;
     try {
@@ -1041,6 +1066,7 @@ export function PeopleView({
     if (!empForm.employee_code.trim()) errors.employee_code = 'Código obrigatório.';
     if (empForm.full_name.trim().length < 2) errors.full_name = 'Nome completo obrigatório.';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(empForm.hire_date)) errors.hire_date = 'Data de admissão obrigatória.';
+    if (!editingEmployeeId && !empForm.department_id) errors.department_id = 'Seleccione o departamento do colaborador.';
     if (empForm.nuit && !/^\d{9}$/.test(empForm.nuit)) errors.nuit = 'O NUIT deve ter 9 dígitos.';
     if (empForm.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(empForm.email)) errors.email = 'E-mail inválido.';
     if (empForm.personal_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(empForm.personal_email)) errors.personal_email = 'E-mail inválido.';
@@ -1254,6 +1280,19 @@ export function PeopleView({
     { label: 'Homens', count: activeEmployees.filter((employee) => employee.gender === 'M').length, color: 'bg-sky-500' },
     { label: 'Outro / não informado', count: activeEmployees.filter((employee) => employee.gender !== 'F' && employee.gender !== 'M').length, color: 'bg-slate-400' },
   ];
+  const activeDepartmentCount = new Set(
+    activeEmployees.map((employee) => employee.department_id).filter((departmentId): departmentId is string => Boolean(departmentId))
+  ).size;
+  const employeesWithExpiringDocuments = new Set(expiringDocs.map((document) => document.employee_id));
+  const employeesNeedingFollowUp = activeEmployees.filter((employee) => (
+    !employee.department_id
+    || employeesWithExpiringDocuments.has(employee.id)
+    || (employee.payment_method === 'transferencia'
+      ? !employee.bank_account_last4 || !employee.bank_nib_last4
+      : ['mpesa', 'emola', 'mkesh'].includes(employee.payment_method)
+        ? !employee.mobile_money_number?.trim()
+        : false)
+  )).length;
 
   return (
     <div className="space-y-6">
@@ -1287,35 +1326,123 @@ export function PeopleView({
           {/* M2. COLABORADORES */}
           {activeTab === 'colaboradores' && (
             <div className="space-y-6">
-              <SectionHeader
-                title="Colaboradores"
-                subtitle="Resumo da equipa, admissões e prontidão para processamento salarial."
-                action={perms?.can_create && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingEmployeeId(null);
-                      setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
-                      setEmployeeFieldErrors({});
-                      setEmployeeFormError(null);
-                      setEmployeeFormOpen(true);
-                    }}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-brand-700 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-800"
-                  >
-                    <Plus className="h-4 w-4" /> Registar colaborador
-                  </button>
-                )}
-              />
+              <header className="flex flex-col gap-4 rounded-2xl border border-blue-100 bg-white px-5 py-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-blue-200 bg-blue-50 text-blue-700">
+                    <Users className="h-6 w-6" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-xl font-bold tracking-tight text-slate-950">Colaboradores</h2>
+                      <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800">{activeEmployees.length} activos</span>
+                    </div>
+                    <p className="mt-1 text-sm text-slate-500">Gestão e acompanhamento da equipa.</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={employeeActionsOpen}
+                      onClick={() => setEmployeeActionsOpen((open) => !open)}
+                      className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-blue-50"
+                    >
+                      Mais acções <ChevronDown className={`h-4 w-4 transition-transform ${employeeActionsOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                    {employeeActionsOpen && (
+                      <div role="menu" className="absolute right-0 top-full z-30 mt-2 w-72 rounded-xl border border-blue-100 bg-white p-2 shadow-xl">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setEmployeeActionsOpen(false);
+                            void downloadProtectedFile('/api/hr/employees/import-template', 'modelo-importacao-colaboradores.xlsx').catch((err) => setMessage({
+                              tone: 'error',
+                              text: err instanceof Error ? err.message : 'Erro ao descarregar o modelo.',
+                            }));
+                          }}
+                          className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-blue-50"
+                        >
+                          <FileSpreadsheet className="h-4 w-4 text-blue-700" /> Baixar Modelo Excel (.xlsx)
+                        </button>
+                        {perms?.can_create && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={employeeImportLoading}
+                            onClick={() => {
+                              setEmployeeActionsOpen(false);
+                              const input = document.getElementById('employee-import-menu-file');
+                              if (input instanceof HTMLInputElement) input.click();
+                            }}
+                            className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <Upload className="h-4 w-4 text-blue-700" /> Importar Excel ou CSV
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {perms?.can_create && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingEmployeeId(null);
+                        setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
+                        setEmployeeFieldErrors({});
+                        setEmployeeFormError(null);
+                        setEmployeeFormOpen(true);
+                      }}
+                      className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800"
+                    >
+                      <Plus className="h-4 w-4" /> Cadastrar colaborador
+                    </button>
+                  )}
+                  {perms?.can_create && (
+                    <input
+                      id="employee-import-menu-file"
+                      type="file"
+                      accept=".xlsx,.csv"
+                      disabled={employeeImportLoading}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (file) void previewEmployeeImport(file);
+                        event.target.value = '';
+                      }}
+                      className="sr-only"
+                    />
+                  )}
+                </div>
+              </header>
 
-              <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
-                <article className="rounded-xl border border-slate-200 bg-white p-4">
-                  <p className="text-xs font-medium text-slate-500">Colaboradores activos</p>
-                  <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{activeEmployees.length}</p>
-                  <p className="mt-1 text-xs text-slate-500">{employees.length} registo(s) no total</p>
-                </article>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                {[
+                  { label: 'Total colaboradores', value: employees.length, detail: 'Quadro registado', icon: Users, tone: 'blue' },
+                  { label: 'Colaboradores activos', value: activeEmployees.length, detail: `${inactiveEmployees.length + terminatedEmployees.length} inactivos ou terminados`, icon: CheckCircle2, tone: 'blue' },
+                  { label: 'Departamentos', value: activeDepartmentCount, detail: 'Com colaboradores activos', icon: Building2, tone: 'blue' },
+                  { label: 'Atenção necessária', value: employeesNeedingFollowUp, detail: 'Dados por completar ou documentos a rever', icon: AlertTriangle, tone: employeesNeedingFollowUp ? 'amber' : 'blue' },
+                ].map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <article key={card.label} className={`rounded-2xl border bg-white p-4 shadow-sm ${card.tone === 'amber' ? 'border-amber-200' : 'border-blue-100'}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">{card.label}</h3>
+                        <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${card.tone === 'amber' ? 'bg-amber-50 text-amber-700' : 'bg-blue-50 text-blue-700'}`}>
+                          <Icon className="h-5 w-5" aria-hidden="true" />
+                        </span>
+                      </div>
+                      <p className={`mt-2 text-2xl font-bold tabular-nums ${card.tone === 'amber' ? 'text-amber-800' : 'text-slate-950'}`}>{card.value}</p>
+                      <p className="mt-1 text-sm text-slate-500">{card.detail}</p>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-5">
                 <article className="rounded-xl border border-slate-200 bg-white p-4">
                   <p className="text-xs font-medium text-slate-500">Admissões activas · últimos 30 dias</p>
-                  <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{activeHiresLast30Days}</p>
+                  <p className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{activeHiresLast30Days}</p>
                   <p className="mt-1 text-xs text-slate-500">Novos colaboradores ainda activos</p>
                 </article>
                 <article className="rounded-xl border border-slate-200 bg-white p-4">
@@ -1330,12 +1457,12 @@ export function PeopleView({
                 </article>
                 <article className={`rounded-xl border p-4 ${paymentDetailsMissing ? 'border-amber-200 bg-amber-50/50' : 'border-slate-200 bg-white'}`}>
                   <p className="text-xs font-medium text-slate-500">Dados de pagamento em falta</p>
-                  <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{paymentDetailsMissing}</p>
+                  <p className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{paymentDetailsMissing}</p>
                   <p className="mt-1 text-xs text-slate-500">Pode afectar o processamento salarial</p>
                 </article>
                 <article className={`rounded-xl border p-4 ${expiringDocs.length ? 'border-amber-200 bg-amber-50/50' : 'border-slate-200 bg-white'}`}>
                   <p className="text-xs font-medium text-slate-500">Documentos a expirar ou expirados</p>
-                  <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{expiringDocs.length}</p>
+                  <p className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{expiringDocs.length}</p>
                   <p className="mt-1 text-xs text-slate-500">Verifique autorizações e documentos pessoais</p>
                 </article>
               </div>
@@ -1405,44 +1532,9 @@ export function PeopleView({
                 />
               )}
 
-              {perms?.can_create && (
-                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">Importar colaboradores</h3>
-                    <p className="text-xs text-slate-600 mt-1">
-                      Descarregue o modelo, preencha a aba Colaboradores e carregue o ficheiro para rever antes de confirmar.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void downloadProtectedFile(
-                        '/api/hr/employees/import-template',
-                        'modelo-importacao-colaboradores.xlsx'
-                      ).catch((err) => setMessage({
-                        tone: 'error',
-                        text: err instanceof Error ? err.message : 'Erro ao descarregar o modelo.',
-                      }))}
-                      className="px-4 py-2 text-sm font-semibold text-brand-700 border border-brand-300 rounded-lg hover:bg-brand-50 min-h-[40px]"
-                    >
-                      Descarregar modelo Excel
-                    </button>
-                    <label className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 cursor-pointer min-h-[40px] inline-flex items-center">
-                      {employeeImportLoading ? 'A processar...' : 'Selecionar Excel ou CSV'}
-                      <input
-                        type="file"
-                        accept=".xlsx,.csv"
-                        disabled={employeeImportLoading}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) void previewEmployeeImport(file);
-                          e.target.value = '';
-                        }}
-                        className="sr-only"
-                      />
-                    </label>
-                  </div>
-
+              {(employeeImportLoading || employeeImportPreview) && (
+                <section className="space-y-3 rounded-xl border border-blue-100 bg-white p-5 shadow-sm">
+                  <h3 className="text-sm font-semibold text-slate-900">Importação de colaboradores</h3>
                   {employeeImportLoading && (
                     <div role="status" aria-live="polite" className="space-y-2">
                       <p className="text-xs font-medium text-slate-700">
@@ -1460,9 +1552,8 @@ export function PeopleView({
                       </div>
                     </div>
                   )}
-
                   {employeeImportPreview && (
-                    <div className="space-y-3 border-t border-slate-100 pt-4">
+                    <div className="space-y-3">
                       <p className="text-xs text-slate-700">
                         {employeeImportPreview.validRows.length} linha(s) válida(s) ·{' '}
                         {employeeImportPreview.errors.length} erro(s) ·{' '}
@@ -1489,7 +1580,7 @@ export function PeopleView({
                       )}
                     </div>
                   )}
-                </div>
+                </section>
               )}
 
               {employeeFormOpen && (perms?.can_create || (perms?.can_edit && editingEmployeeId)) && (
@@ -1796,90 +1887,148 @@ export function PeopleView({
           {/* Contratos */}
           {activeTab === 'contratos' && (
             <section className="space-y-5">
-              <SectionHeader title="Contratos" subtitle="Registe contratos, acompanhe prazos e trate os alertas da sua equipa." />
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void downloadProtectedFile('/api/hr/contracts/export', 'contratos-ost-business360.xlsx').catch((err) => setMessage({
-                    tone: 'error',
-                    text: err instanceof Error ? err.message : 'Não foi possível exportar os contratos.',
-                  }))}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <Download className="h-4 w-4" /> Exportar Excel
-                </button>
-                {perms?.can_create && (
-                  <>
-                    <button type="button" onClick={() => openContractForm()} className="inline-flex items-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-800">
-                      <Plus className="h-4 w-4" /> Novo contrato
-                    </button>
-                    <button type="button" onClick={() => setMassImportOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-                      <Upload className="h-4 w-4" /> Importar em massa
-                    </button>
-                  </>
-                )}
-                <button type="button" onClick={() => setContractAlertsOpen((open) => !open)} className="relative ml-auto inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700">
-                  <Bell className="h-4 w-4" /> Alertas
-                  {contractAlertsCount > 0 && (
-                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] text-white">
-                      {contractAlertsCount}
-                    </span>
+              <header className="flex flex-col gap-5 rounded-xl border border-blue-100 bg-white px-5 py-4 shadow-sm xl:flex-row xl:items-center xl:justify-between">
+                <div>
+                  <h2 className="text-xl font-bold text-slate-900">Contratos</h2>
+                  <p className="mt-1 text-sm text-slate-500">Acompanhe vínculos, prazos e documentação da equipa.</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    title="Descarregar o modelo Excel para criar contratos"
+                    onClick={() => void downloadProtectedFile('/api/hr/contracts/import-template', 'modelo-criacao-contratos.xlsx').catch((err) => setMessage({
+                      tone: 'error',
+                      text: err instanceof Error ? err.message : 'Não foi possível descarregar o modelo.',
+                    }))}
+                    className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-blue-50"
+                  >
+                    <FileText className="h-4 w-4 text-blue-700" /> Criação de contratos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadProtectedFile('/api/hr/contracts/export', 'contratos-ost-business360.xlsx').catch((err) => setMessage({
+                      tone: 'error',
+                      text: err instanceof Error ? err.message : 'Não foi possível exportar os contratos.',
+                    }))}
+                    className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-blue-50"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 text-blue-700" /> Exportar Excel
+                  </button>
+                  {perms?.can_create && (
+                    <>
+                      <button type="button" onClick={() => setMassImportOpen(true)} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-blue-100 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-blue-50">
+                        <Upload className="h-4 w-4 text-blue-700" /> Importar Excel
+                      </button>
+                      <button type="button" onClick={() => openContractForm()} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800">
+                        <Plus className="h-4 w-4" /> Registar Novo Contrato
+                      </button>
+                    </>
                   )}
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    aria-label="Abrir alertas"
+                    title="Alertas"
+                    onClick={() => setContractAlertsOpen((open) => !open)}
+                    className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl border border-blue-100 text-slate-600 hover:bg-blue-50"
+                  >
+                    <Bell className="h-4 w-4" />
+                    {contractAlertsCount > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{contractAlertsCount}</span>}
+                  </button>
+                </div>
+              </header>
 
-              <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-5">
                 {[
-                  { key: 'active', label: 'Activos', value: contractIndicators.active, icon: Briefcase, state: 'ativos' },
-                  { key: 'ending', label: 'A terminar em 30 dias', value: contractIndicators.ending_30, icon: Clock, state: 'terminam_30_dias' },
-                  { key: 'probation', label: 'Em período probatório', value: contractIndicators.probation, icon: UserCheck, state: 'probatorio' },
-                  { key: 'missing', label: 'Sem documento', value: contractIndicators.without_document, icon: FileText, state: 'sem_documento' },
+                  { key: 'total', label: 'Total contratos', value: contractIndicators.total, icon: FileText, state: '' },
+                  { key: 'active', label: 'Activos & regulares', value: contractIndicators.active, icon: CheckCircle2, state: 'ativos' },
+                  { key: 'ending', label: 'A caducar ≤ 30d', value: contractIndicators.ending_30, icon: AlertTriangle, state: 'terminam_30_dias' },
+                  { key: 'expired', label: 'Caducados / expirados', value: contractIndicators.expired, icon: Clock, state: 'expirados' },
+                  { key: 'permanent', label: 'Efectivos (sem termo)', value: contractIndicators.permanent, icon: ShieldCheck, state: 'sem_termo' },
                 ].map((item) => {
                   const Icon = item.icon;
+                  const colorClass = item.key === 'ending' ? 'text-amber-700' : item.key === 'expired' ? 'text-rose-700' : 'text-blue-800';
                   return (
-                    <button key={item.key} type="button" onClick={() => { setContractFilters({ ...CONTRACT_FILTERS_EMPTY, state: item.state }); setContractPage(1); }} className="rounded-xl border border-slate-200 bg-white p-4 text-left transition hover:border-brand-300 hover:shadow-sm">
-                      <span className="flex items-center justify-between text-xs font-medium text-slate-500">{item.label}<Icon className="h-4 w-4 text-brand-700" /></span>
-                      <span className="mt-2 block text-2xl font-semibold text-slate-900">{item.value}</span>
+                    <button key={item.key} type="button" onClick={() => { setContractFilters({ ...contractFilters, state: item.state }); setContractPage(1); }} className={`rounded-xl border border-blue-100 bg-white p-4 text-left shadow-sm transition hover:border-blue-300 ${contractFilters.state === item.state ? 'ring-1 ring-blue-200' : ''}`}>
+                      <span className={`flex items-center justify-between text-xs font-bold uppercase tracking-wide ${colorClass}`}>{item.label}<Icon className="h-4 w-4" /></span>
+                      <span className="mt-2 block text-xl font-bold tabular-nums text-slate-900">{item.value}</span>
                     </button>
                   );
                 })}
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-3">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-9">
-                  <label className="relative xl:col-span-2">
-                    <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                    <input value={contractFilters.search} onChange={(event) => { setContractFilters({ ...contractFilters, search: event.target.value }); setContractPage(1); }} placeholder="Pesquisar colaborador ou código" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" />
-                  </label>
-                  <select value={contractFilters.contractType} onChange={(event) => { setContractFilters({ ...contractFilters, contractType: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
-                    <option value="">Todos os tipos</option>
-                    {CONTRACT_TYPES.map((type) => <option key={type} value={type}>{CONTRACT_TYPE_LABELS[type]}</option>)}
-                  </select>
-                  <input aria-label="Início desde" type="date" value={contractFilters.startFrom} onChange={(event) => { setContractFilters({ ...contractFilters, startFrom: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
-                  <input aria-label="Início até" type="date" value={contractFilters.startTo} onChange={(event) => { setContractFilters({ ...contractFilters, startTo: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
-                  <input aria-label="Fim desde" type="date" value={contractFilters.endFrom} onChange={(event) => { setContractFilters({ ...contractFilters, endFrom: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
-                  <input aria-label="Fim até" type="date" value={contractFilters.endTo} onChange={(event) => { setContractFilters({ ...contractFilters, endTo: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
-                  <select value={contractFilters.status} onChange={(event) => { setContractFilters({ ...contractFilters, status: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
-                    <option value="">Todos os estados</option><option value="active">Activo</option><option value="expired">Terminado</option><option value="terminated">Cessado</option><option value="renewed">Renovado</option>
-                  </select>
-                  <select value={contractFilters.document} onChange={(event) => { setContractFilters({ ...contractFilters, document: event.target.value }); setContractPage(1); }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
-                    <option value="">Com e sem documento</option><option value="sem_documento">Sem documento</option><option value="com_documento">Com documento</option>
-                  </select>
+              <div className="rounded-xl border border-blue-100 bg-white p-4 shadow-sm sm:p-5">
+                <div className="mb-4">
+                  <h3 className="text-sm font-bold text-slate-900">Pesquisar e filtrar</h3>
+                  <p className="mt-1 text-xs text-slate-500">{contractTotal} de {contractIndicators.total} contratos</p>
                 </div>
-                {contractFilters.state && (
-                  <button type="button" onClick={() => { setContractFilters(CONTRACT_FILTERS_EMPTY); setContractPage(1); }} className="mt-2 text-xs font-medium text-brand-700 hover:underline">Limpar filtro rápido</button>
-                )}
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-[1.25fr_1.2fr_1.2fr_1fr_auto]">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Pesquisa
+                    <span className="relative mt-1 block">
+                      <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                      <input value={contractFilters.search} onChange={(event) => { setContractFilters({ ...contractFilters, search: event.target.value }); setContractPage(1); }} placeholder="Nome, cargo, NUIT ou departamento" className="min-h-11 w-full rounded-xl border border-blue-100 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-800 placeholder:text-slate-400" />
+                    </span>
+                  </label>
+                  <label className="block text-xs font-medium text-slate-500">
+                    Departamento
+                    <select value={contractFilters.departmentId} onChange={(event) => { setContractFilters({ ...contractFilters, departmentId: event.target.value }); setContractPage(1); }} className="mt-1 min-h-11 w-full rounded-xl border border-blue-100 bg-slate-50 px-3 py-2 text-sm text-slate-800">
+                      <option value="">Todos os departamentos</option>
+                      {lookups.departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium text-slate-500">
+                    Modalidade
+                    <select value={contractFilters.contractType} onChange={(event) => { setContractFilters({ ...contractFilters, contractType: event.target.value }); setContractPage(1); }} className="mt-1 min-h-11 w-full rounded-xl border border-blue-100 bg-slate-50 px-3 py-2 text-sm text-slate-800">
+                      <option value="">Todas as modalidades</option>
+                      {CONTRACT_TYPES.map((type) => <option key={type} value={type}>{CONTRACT_TYPE_LABELS[type]}</option>)}
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium text-slate-500">
+                    Ordenar por
+                    <select value={contractFilters.sortBy} onChange={(event) => { setContractFilters({ ...contractFilters, sortBy: event.target.value }); setContractPage(1); }} className="mt-1 min-h-11 w-full rounded-xl border border-blue-100 bg-slate-50 px-3 py-2 text-sm text-slate-800">
+                      <option value="end_date">Caducidade</option>
+                      <option value="name">Nome</option>
+                      <option value="salary">Salário base</option>
+                      <option value="start_date">Data de início</option>
+                    </select>
+                  </label>
+                  <button type="button" aria-label="Inverter ordem" title="Inverter ordem" onClick={() => setContractFilters({ ...contractFilters, sortDirection: contractFilters.sortDirection === 'asc' ? 'desc' : 'asc' })} className="mt-5 inline-flex h-11 w-11 items-center justify-center self-end rounded-xl border border-blue-100 text-blue-700 hover:bg-blue-50">
+                    <ArrowUpDown className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-blue-100 pt-3">
+                  <span className="mr-1 text-xs font-medium text-slate-500">Validade</span>
+                  {[
+                    { label: 'Todos os contratos', state: '' },
+                    { label: 'A caducar (≤ 30 dias)', state: 'terminam_30_dias' },
+                    { label: 'Caducados', state: 'expirados' },
+                    { label: 'Válidos & regulares', state: 'ativos' },
+                    { label: 'Sem termo (efectivos)', state: 'sem_termo' },
+                    { label: 'Em período probatório', state: 'probatorio' },
+                    { label: 'Sem documento', state: 'sem_documento' },
+                  ].map((filter) => (
+                    <button key={filter.state || 'all'} type="button" onClick={() => { setContractFilters({ ...contractFilters, state: filter.state }); setContractPage(1); }} className={`rounded-lg border px-3 py-2 text-xs font-semibold transition ${contractFilters.state === filter.state ? 'border-blue-200 bg-blue-50 text-blue-900' : 'border-blue-100 bg-white text-slate-600 hover:bg-slate-50'}`}>
+                      {filter.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {loading ? <LoadingRows rows={5} /> : contracts.length === 0 ? (
                 <EmptyState title="Sem contratos para mostrar" description="Altere os filtros ou registe um contrato para começar." />
               ) : (
-                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                  <table className="w-full min-w-[1050px] text-left text-xs">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <div className="overflow-x-auto rounded-xl border border-blue-100 bg-white shadow-sm">
+                  <table className="w-full min-w-[1250px] text-left text-xs">
+                    <thead className="border-b border-blue-100 bg-slate-50 text-[11px] font-bold uppercase tracking-wide text-slate-500">
                       <tr>
-                        <th className="px-4 py-3">Colaborador</th><th className="px-4 py-3">Tipo</th><th className="px-4 py-3">Início</th><th className="px-4 py-3">Fim</th><th className="px-4 py-3">Estado</th><th className="px-4 py-3">Documento</th><th className="px-4 py-3 text-right">Acções</th>
+                        <th className="px-5 py-4">Colaborador</th>
+                        <th className="px-4 py-4">Modalidade</th>
+                        <th className="px-4 py-4">Vigência &amp; caducidade</th>
+                        <th className="px-4 py-4">Salário base</th>
+                        <th className="px-4 py-4">Auto-renovação</th>
+                        <th className="px-4 py-4">Documentos</th>
+                        <th className="px-4 py-4">Estado</th>
+                        <th className="px-4 py-4 text-right">Acções rápidas</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1887,25 +2036,106 @@ export function PeopleView({
                         const today = maputoToday();
                         const daysToEnd = contract.end_date ? daysBetween(today, String(contract.end_date).slice(0, 10)) : null;
                         const inProbation = contract.probation_end_date && contract.start_date <= today && contract.probation_end_date >= today;
-                        const statusText = contract.status !== 'active'
-                          ? ({ expired: 'Terminado', terminated: 'Cessado', renewed: 'Renovado' } as const)[contract.status]
+                        const displayStatus = contract.display_status ?? contract.status;
+                        const statusText = displayStatus !== 'active'
+                          ? ({ expired: 'Caducado', terminated: 'Cessado', renewed: 'Renovado' } as const)[displayStatus]
                           : inProbation ? 'Em período probatório'
-                            : daysToEnd !== null && daysToEnd < 0 ? 'Vencido'
-                              : daysToEnd !== null && daysToEnd <= 30 ? 'A terminar'
+                            : daysToEnd !== null && daysToEnd < 0 ? 'Caducado'
+                              : daysToEnd !== null && daysToEnd <= 30 ? 'A caducar'
                                 : 'Activo';
                         const managedType = ['sem_termo', 'prazo_certo', 'prazo_incerto'].includes(contract.contract_type);
+                        const canAutoRenew = contract.contract_type === 'prazo_certo' && Boolean(contract.end_date) && (daysToEnd === null || daysToEnd >= 0);
+                        const initials = (contract.employee_name ?? 'Colaborador')
+                          .split(/\s+/)
+                          .filter(Boolean)
+                          .slice(0, 2)
+                          .map((part) => part[0]?.toUpperCase() ?? '')
+                          .join('');
+                        const statusClass = statusText === 'Caducado' || statusText === 'Cessado'
+                          ? 'bg-rose-50 text-rose-700'
+                          : statusText === 'A caducar' || statusText === 'Em período probatório'
+                            ? 'bg-amber-50 text-amber-800'
+                            : 'bg-blue-50 text-blue-800';
                         return (
-                          <tr key={contract.id} className="hover:bg-slate-50/70">
-                            <td className="px-4 py-3"><span className="block font-semibold text-slate-900">{contract.employee_name}</span><span className="text-slate-500">{contract.employee_code}</span></td>
-                            <td className="px-4 py-3">{CONTRACT_TYPE_LABELS[contract.contract_type]}{contract.renewal_number ? ` · Renovação ${contract.renewal_number}` : ''}</td>
-                            <td className="px-4 py-3 font-mono">{formatMaputoDate(String(contract.start_date).slice(0, 10))}</td>
-                            <td className="px-4 py-3 font-mono">{contract.end_date ? formatMaputoDate(String(contract.end_date).slice(0, 10)) : 'Sem termo'}</td>
-                            <td className="px-4 py-3"><span className={`inline-flex rounded-full px-2 py-1 font-medium ${statusText === 'Vencido' || statusText === 'Cessado' ? 'bg-rose-50 text-rose-700' : statusText.includes('terminar') || statusText.includes('probatório') ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>{statusText}</span></td>
-                            <td className="px-4 py-3">{contract.contract_file_id ? <span className="text-emerald-700">Com ficheiro</span> : <span className="text-slate-500">Em falta</span>}</td>
-                            <td className="px-4 py-3 text-right">
-                              {perms?.can_edit && managedType && <button type="button" title="Editar contrato" onClick={() => openContractForm(contract)} className="mr-2 rounded p-1.5 text-slate-600 hover:bg-slate-100"><Pencil className="h-4 w-4" /></button>}
-                              {perms?.can_edit && contract.status === 'active' && contract.contract_type === 'prazo_certo' && <button type="button" onClick={() => { setAmendContractId(contract.id); setAmendForm({ ...amendForm, amendment_type: 'renovacao', effective_date: maputoToday(), new_end_date: '', new_base_salary: '', summary: '' }); }} className="mr-2 text-brand-700 hover:underline">Renovar</button>}
-                              {perms?.can_edit && contract.status === 'active' && <button type="button" onClick={() => { setContractTerminationTarget(contract); setContractTerminationForm({ termination_date: maputoToday(), reason: '' }); }} className="text-rose-700 hover:underline">Terminar</button>}
+                          <tr key={contract.id} className="hover:bg-blue-50/40">
+                            <td className="px-5 py-4">
+                              <div className="flex min-w-64 items-center gap-3">
+                                <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-sm font-bold text-white">{initials}</span>
+                                <span className="min-w-0">
+                                  <span className="block truncate font-bold text-slate-900">{contract.employee_name}</span>
+                                  <span className="block truncate text-slate-500">{contract.job_title_name || contract.category || 'Colaborador'}{contract.department_name ? ` • ${contract.department_name}` : ''}</span>
+                                  {contract.employee_email && <span className="block truncate text-slate-500">{contract.employee_email}</span>}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-4 py-4 font-semibold text-slate-800">{CONTRACT_TYPE_LABELS[contract.contract_type]}{contract.renewal_number ? <span className="block pt-1 text-[11px] font-normal text-slate-500">Renovação {contract.renewal_number}</span> : null}</td>
+                            <td className="px-4 py-4">
+                              <span className="flex items-center gap-2 text-slate-700"><CalendarDays className="h-3.5 w-3.5 text-slate-500" /> Início: {formatMaputoDate(String(contract.start_date).slice(0, 10))}</span>
+                              <span className="mt-1 flex items-center gap-2 text-slate-700"><Clock className="h-3.5 w-3.5 text-slate-500" /> Fim: {contract.end_date ? formatMaputoDate(String(contract.end_date).slice(0, 10)) : 'Sem caducidade'}</span>
+                              <span className={`mt-1 block pl-5 ${daysToEnd !== null && daysToEnd <= 30 ? 'font-semibold text-amber-700' : 'text-slate-500'}`}>
+                                {daysToEnd === null ? 'Prazo indeterminado' : daysToEnd < 0 ? `${Math.abs(daysToEnd)} dias vencido(s)` : `${daysToEnd} dias restantes`}
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-4 font-bold tabular-nums text-slate-900">{formatMzn(contract.base_salary)}</td>
+                            <td className="px-4 py-4">
+                              <div className="space-y-2">
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={Boolean(contract.auto_renewal_enabled)}
+                                    aria-label={`Auto-renovar contrato de ${contract.employee_name}`}
+                                    title="Marca a intenção de renovar; a renovação continua a exigir confirmação."
+                                    disabled={!perms?.can_edit || contract.status !== 'active' || !canAutoRenew || contractPreferenceBusy[contract.id]}
+                                    onClick={() => void updateContractPreference(contract, { auto_renewal_enabled: !contract.auto_renewal_enabled })}
+                                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${contract.auto_renewal_enabled ? 'bg-blue-700' : 'bg-slate-300'}`}
+                                  >
+                                    <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${contract.auto_renewal_enabled ? 'translate-x-4' : 'translate-x-0.5'}`} />
+                                  </button>
+                                  <span className="text-slate-600">Auto-Renovar</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={contract.alerts_enabled !== false}
+                                    aria-label={`Alertas activos para ${contract.employee_name}`}
+                                    disabled={!perms?.can_edit || contract.status !== 'active' || contractPreferenceBusy[contract.id]}
+                                    onClick={() => void updateContractPreference(contract, { alerts_enabled: contract.alerts_enabled === false })}
+                                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${contract.alerts_enabled !== false ? 'bg-blue-700' : 'bg-slate-300'}`}
+                                  >
+                                    <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${contract.alerts_enabled !== false ? 'translate-x-4' : 'translate-x-0.5'}`} />
+                                  </button>
+                                  <span className="text-slate-600">Alertas activos</span>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-4 py-4">
+                              <button
+                                type="button"
+                                disabled={!contract.contract_file_id}
+                                onClick={() => void openContractDocument(contract.contract_file_id, contract.document_name)}
+                                title={contract.contract_file_id ? `Abrir ${contract.document_name ?? 'documento'}` : 'Sem documentos anexados'}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1.5 font-semibold text-blue-800 disabled:cursor-default disabled:text-slate-500"
+                              >
+                                <Paperclip className="h-3.5 w-3.5" /> {contract.contract_file_id ? '1 doc' : '0 docs'}
+                              </button>
+                            </td>
+                            <td className="px-4 py-4"><span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold ${statusClass}`}><CheckCircle2 className="h-3.5 w-3.5" /> {statusText}</span></td>
+                            <td className="px-4 py-4 text-right">
+                              <div className="inline-flex items-center gap-1">
+                                <button type="button" title="Ver contrato" aria-label="Ver contrato" onClick={() => setContractViewTarget(contract)} className="rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700"><Eye className="h-4 w-4" /></button>
+                                <button
+                                  type="button"
+                                  title={contract.status === 'active' && contract.contract_type === 'prazo_certo' ? 'Renovar contrato' : 'Renovação indisponível'}
+                                  aria-label="Renovar contrato"
+                                  disabled={!perms?.can_edit || contract.status !== 'active' || contract.contract_type !== 'prazo_certo'}
+                                  onClick={() => { setAmendContractId(contract.id); setAmendForm({ ...amendForm, amendment_type: 'renovacao', effective_date: maputoToday(), new_end_date: '', new_base_salary: '', summary: '' }); }}
+                                  className="rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-30"
+                                ><RefreshCw className="h-4 w-4" /></button>
+                                <button type="button" title="Editar contrato" aria-label="Editar contrato" disabled={!perms?.can_edit || !managedType || contract.status !== 'active'} onClick={() => openContractForm(contract)} className="rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-30"><Pencil className="h-4 w-4" /></button>
+                                <button type="button" title="Terminar contrato" aria-label="Terminar contrato" disabled={!perms?.can_edit || contract.status !== 'active'} onClick={() => { setContractTerminationTarget(contract); setContractTerminationForm({ termination_date: maputoToday(), reason: '' }); }} className="rounded-lg p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-30"><Trash2 className="h-4 w-4" /></button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1921,6 +2151,38 @@ export function PeopleView({
                   <button type="button" disabled={contractPage >= contractPageCount} onClick={() => setContractPage((page) => page + 1)} className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40">Seguinte <ChevronRight className="h-3.5 w-3.5" /></button>
                 </div>
               </div>
+
+              {contractViewTarget && (
+                <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/40 p-3" onMouseDown={(event) => { if (event.target === event.currentTarget) setContractViewTarget(null); }}>
+                  <section role="dialog" aria-modal="true" aria-labelledby="contract-detail-title" className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
+                    <header className="mb-5 flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                      <div>
+                        <h2 id="contract-detail-title" className="text-lg font-bold text-slate-900">Detalhes do contrato</h2>
+                        <p className="mt-1 text-sm text-slate-500">{contractViewTarget.employee_name} · {contractViewTarget.employee_code}</p>
+                      </div>
+                      <button type="button" aria-label="Fechar detalhes" onClick={() => setContractViewTarget(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+                    </header>
+                    <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+                      <div><dt className="text-xs font-medium text-slate-500">Modalidade</dt><dd className="mt-1 font-semibold text-slate-900">{CONTRACT_TYPE_LABELS[contractViewTarget.contract_type]}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">Estado</dt><dd className="mt-1 font-semibold text-slate-900">{({ active: 'Activo', expired: 'Caducado', terminated: 'Cessado', renewed: 'Renovado' } as const)[contractViewTarget.display_status ?? contractViewTarget.status]}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">Início</dt><dd className="mt-1 text-slate-900">{formatMaputoDate(String(contractViewTarget.start_date).slice(0, 10))}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">Fim</dt><dd className="mt-1 text-slate-900">{contractViewTarget.end_date ? formatMaputoDate(String(contractViewTarget.end_date).slice(0, 10)) : 'Sem caducidade'}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">Salário base</dt><dd className="mt-1 font-semibold text-slate-900">{formatMzn(contractViewTarget.base_salary)}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">Periodicidade</dt><dd className="mt-1 text-slate-900">{({ mensal: 'Mensal', quinzenal: 'Quinzenal', semanal: 'Semanal' } as const)[contractViewTarget.salary_periodicity ?? 'mensal']}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">Horas semanais</dt><dd className="mt-1 text-slate-900">{contractViewTarget.weekly_hours}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">Categoria</dt><dd className="mt-1 text-slate-900">{contractViewTarget.category || '—'}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">Departamento</dt><dd className="mt-1 text-slate-900">{contractViewTarget.department_name || '—'}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">Local de trabalho</dt><dd className="mt-1 text-slate-900">{contractViewTarget.work_location || '—'}</dd></div>
+                      <div className="sm:col-span-2"><dt className="text-xs font-medium text-slate-500">Justificação</dt><dd className="mt-1 whitespace-pre-wrap text-slate-900">{contractViewTarget.justification || '—'}</dd></div>
+                      <div className="sm:col-span-2"><dt className="text-xs font-medium text-slate-500">Observações</dt><dd className="mt-1 whitespace-pre-wrap text-slate-900">{contractViewTarget.notes || '—'}</dd></div>
+                    </dl>
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                      <p className="text-xs text-slate-500">A opção de renovação é uma preferência; a renovação requer confirmação.</p>
+                      {contractViewTarget.contract_file_id && <button type="button" onClick={() => void openContractDocument(contractViewTarget.contract_file_id, contractViewTarget.document_name)} className="inline-flex items-center gap-2 rounded-lg border border-blue-100 px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50"><Paperclip className="h-4 w-4" /> Ver documento</button>}
+                    </div>
+                  </section>
+                </div>
+              )}
 
               {contractAlertsOpen && (
                 <div className="rounded-xl border border-slate-200 bg-white p-4">
