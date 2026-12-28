@@ -45,14 +45,6 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
     const unconfirmedLegal = Number(
       (await client.query(`SELECT count(*)::int AS c FROM legal_rule_sets WHERE verification_status = 'por_confirmar' AND status = 'active'`)).rows[0].c
     );
-    const calendarRes = await client.query(
-      `SELECT tax_type, obligation_name, frequency, due_rule, verification_status
-       FROM legal_calendar_rules
-       WHERE applies_to_regime = 'todos' OR applies_to_regime = $1
-       ORDER BY tax_type ASC`,
-      [company.tax_regime]
-    );
-
     const tasks: Array<{
       id: string;
       title: string;
@@ -434,8 +426,6 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
         pendingTaxObligations,
       },
       tasks,
-      fiscalCalendar: calendarRes.rows,
-      taxRegime: company.tax_regime,
     };
   });
 

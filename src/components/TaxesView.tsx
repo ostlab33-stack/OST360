@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Calculator,
-  CalendarDays,
   CheckCircle2,
   Download,
   FileUp,
@@ -19,8 +18,6 @@ import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import type { CalculationExplanation, SessionContext } from '../../shared/types.ts';
 import { apiRequest, downloadProtectedFile, getAuthToken } from '../lib/api.ts';
 import { CalculationModal, EmptyState, LoadingRows, SectionHeader, StateBanner } from './ui.tsx';
-
-export type TaxesTab = 'obrigacoes' | 'calendario';
 
 interface TaxObligationRow {
   id: string;
@@ -64,17 +61,6 @@ interface TaxesOverview {
   applicableTaxTypes: TaxObligationType[];
   defaultPeriods: Record<TaxObligationType, string>;
   obligations: TaxObligationRow[];
-  calendarRules: Array<{
-    id: string;
-    tax_type: string;
-    obligation_name: string;
-    frequency: string;
-    due_rule: Record<string, unknown>;
-    verification_status: 'confirmado' | 'por_confirmar';
-    legal_reference: string | null;
-    confirmed_by_name: string | null;
-    confirmed_at: string | null;
-  }>;
   unconfirmedLegalCount: number;
   integrations: {
     atSubmission: string;
@@ -83,65 +69,10 @@ interface TaxesOverview {
   };
 }
 
-interface CalendarInstallment {
-  dateLabel: string;
-  fiscalLabel?: string;
-  status: 'A vencer' | 'Vencida' | 'Paga';
-}
-
-function calendarInstallments(
-  rule: TaxesOverview['calendarRules'][number],
-  paidIrpc: boolean
-): CalendarInstallment[] {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const year = today.getFullYear();
-  const fiscalMonths = Array.isArray(rule.due_rule.fiscal_period)
-    ? []
-    : Array.isArray((rule.due_rule.fiscal_period as { months?: unknown[] } | undefined)?.months)
-      ? ((rule.due_rule.fiscal_period as { months: number[] }).months)
-      : [];
-
-  const statusFor = (date: Date): CalendarInstallment['status'] =>
-    paidIrpc ? 'Paga' : date < today ? 'Vencida' : 'A vencer';
-
-  if (Array.isArray(rule.due_rule.dates)) {
-    return (rule.due_rule.dates as string[]).map((value, index) => {
-      const [day, month] = value.split('/').map(Number);
-      const date = new Date(year, month - 1, day);
-      return {
-        dateLabel: `${value}/${year}`,
-        fiscalLabel: fiscalMonths[index] ? `Mês ${fiscalMonths[index]} do período fiscal` : undefined,
-        status: statusFor(date),
-      };
-    });
-  }
-
-  const month = Number(rule.due_rule.month);
-  const day = Number(rule.due_rule.day);
-  if (month && day) {
-    const date = new Date(year, month - 1, day);
-    const fiscalPeriod = rule.due_rule.fiscal_period as { month_after_close?: number } | undefined;
-    return [{
-      dateLabel: `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`,
-      fiscalLabel: fiscalPeriod?.month_after_close
-        ? `Fim do ${fiscalPeriod.month_after_close}.º mês após o fecho do período fiscal`
-        : undefined,
-      status: statusFor(date),
-    }];
-  }
-
-  return [];
-}
-
 export function TaxesView({
   session,
-  activeTab,
-  onTabChange,
 }: {
   session: SessionContext;
-  activeTab: TaxesTab;
-  onTabChange: (tab: TaxesTab) => void;
 }) {
   const [overview, setOverview] = useState<TaxesOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -160,16 +91,11 @@ export function TaxesView({
 
   const [externalRef, setExternalRef] = useState('');
   const [statusLoading, setStatusLoading] = useState(false);
-  const [confirmingRuleId, setConfirmingRuleId] = useState<string | null>(null);
-  const [legalReference, setLegalReference] = useState('');
-  const [confirmingRule, setConfirmingRule] = useState(false);
 
   const canCreate = session.permissions?.impostos?.can_create ?? false;
   const canEdit = session.permissions?.impostos?.can_edit ?? false;
   const canApprove = session.permissions?.impostos?.can_approve ?? false;
   const canExport = session.permissions?.impostos?.can_export ?? false;
-  const canConfirmCalendar =
-    session.membership?.role === 'admin' || session.membership?.role === 'contabilista';
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -190,31 +116,6 @@ export function TaxesView({
       setLoading(false);
     }
   }, [periodKey, taxType]);
-
-  async function confirmCalendarRule(ruleId: string) {
-    const reference = legalReference.trim();
-    if (reference.length < 3) {
-      setError('Informe a referência legal.');
-      return;
-    }
-    setConfirmingRule(true);
-    setError(null);
-    setSuccess(null);
-    try {
-      await apiRequest(`/api/taxes/calendar-rules/${ruleId}/confirm`, {
-        method: 'POST',
-        body: JSON.stringify({ legalReference: reference }),
-      });
-      setConfirmingRuleId(null);
-      setLegalReference('');
-      setSuccess('Prazo fiscal confirmado.');
-      await loadOverview();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Não foi possível confirmar o prazo fiscal.');
-    } finally {
-      setConfirmingRule(false);
-    }
-  }
 
   useEffect(() => {
     void loadOverview();
@@ -327,33 +228,6 @@ export function TaxesView({
         }
       />
 
-      <div className="flex flex-wrap gap-2 border-b border-slate-200">
-        <button
-          type="button"
-          onClick={() => onTabChange('obrigacoes')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors min-h-[44px] ${
-            activeTab === 'obrigacoes'
-              ? 'border-brand-700 text-brand-800'
-              : 'border-transparent text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <ListChecks className="w-4 h-4" aria-hidden="true" />
-          Obrigações e guias
-        </button>
-        <button
-          type="button"
-          onClick={() => onTabChange('calendario')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors min-h-[44px] ${
-            activeTab === 'calendario'
-              ? 'border-brand-700 text-brand-800'
-              : 'border-transparent text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <CalendarDays className="w-4 h-4" aria-hidden="true" />
-          Calendário do regime
-        </button>
-      </div>
-
       <StateBanner
         tone="info"
         title="Integração externa: Não integrado"
@@ -367,7 +241,7 @@ export function TaxesView({
         <LoadingRows rows={5} />
       ) : !overview ? (
         <EmptyState title="Sem dados fiscais" description="Não foi possível carregar as obrigações fiscais." />
-      ) : activeTab === 'obrigacoes' ? (
+      ) : (
         <div className="space-y-6">
           {canCreate && (
             <form
@@ -693,133 +567,6 @@ export function TaxesView({
               </div>
             </section>
           )}
-        </div>
-      ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Calendário legal aplicável ao regime {overview.taxRegime.toUpperCase()}
-            </h3>
-            <p className="text-xs text-slate-600 mt-0.5">
-              Prazos provenientes da tabela legal activa. Regras pendentes de confirmação regulamentar aparecem marcadas &ldquo;Por confirmar&rdquo;.
-            </p>
-          </div>
-          <ul className="divide-y divide-slate-100 text-sm">
-            {overview.calendarRules.map((rule) => {
-              const paidIrpc = overview.obligations.some(
-                (obligation) => obligation.tax_type === 'IRPC' && obligation.status === 'pago'
-              );
-              const installments = rule.tax_type === 'IRPC'
-                ? calendarInstallments(rule, paidIrpc)
-                : [];
-              return (
-              <li key={rule.id} className="px-5 py-4 flex flex-col gap-3">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                  <div>
-                  <p className="font-medium text-slate-900">
-                    {rule.tax_type} · {rule.obligation_name}
-                  </p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Periodicidade: {rule.frequency === 'monthly' ? 'Mensal' : rule.frequency === 'quarterly' ? 'Trimestral' : 'Anual'}
-                    {' · '}
-                    {rule.due_rule.description
-                      ? String(rule.due_rule.description)
-                      : rule.due_rule.last_day
-                      ? 'Último dia do mês seguinte'
-                      : rule.due_rule.day && rule.due_rule.offset_months
-                      ? `Dia ${String(rule.due_rule.day)} do mês seguinte`
-                      : rule.due_rule.month && rule.due_rule.day
-                      ? `${String(rule.due_rule.day).padStart(2, '0')}/${String(rule.due_rule.month).padStart(2, '0')}`
-                      : Array.isArray(rule.due_rule.dates)
-                      ? `Datas: ${(rule.due_rule.dates as string[]).join(', ')}`
-                      : 'Ver regulamento'}
-                  </p>
-                  </div>
-                  <span
-                    className={
-                      rule.verification_status === 'confirmado'
-                        ? 'text-xs font-semibold text-emerald-700 shrink-0'
-                        : 'text-xs font-semibold text-amber-700 shrink-0'
-                    }
-                  >
-                    {rule.verification_status === 'confirmado' ? 'Confirmado' : 'Por confirmar'}
-                  </span>
-                </div>
-
-                {installments.length > 0 && (
-                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    {installments.map((installment, index) => (
-                      <div key={`${installment.dateLabel}-${index}`} className="rounded-lg border border-slate-200 px-3 py-2">
-                        <p className="text-xs font-semibold text-slate-900">{installment.dateLabel}</p>
-                        {installment.fiscalLabel && (
-                          <p className="text-[11px] text-slate-500 mt-0.5">{installment.fiscalLabel}</p>
-                        )}
-                        <span className={
-                          installment.status === 'Paga'
-                            ? 'text-xs font-semibold text-emerald-700'
-                            : installment.status === 'Vencida'
-                              ? 'text-xs font-semibold text-red-700'
-                              : 'text-xs font-semibold text-amber-700'
-                        }>
-                          {installment.status}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {rule.verification_status === 'confirmado' && rule.confirmed_by_name && (
-                  <p className="text-xs text-slate-500">
-                    Confirmado por {rule.confirmed_by_name}
-                    {rule.confirmed_at ? ` em ${formatDateMz(rule.confirmed_at)}` : ''}
-                    {rule.legal_reference ? ` · Referência: ${rule.legal_reference}` : ''}
-                  </p>
-                )}
-
-                {rule.tax_type === 'IRPC' && rule.verification_status === 'por_confirmar' && canConfirmCalendar && (
-                  confirmingRuleId === rule.id ? (
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="text"
-                        required
-                        value={legalReference}
-                        onChange={(e) => setLegalReference(e.target.value)}
-                        placeholder="Referência legal (texto)"
-                        className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]"
-                      />
-                      <button
-                        type="button"
-                        disabled={confirmingRule}
-                        onClick={() => void confirmCalendarRule(rule.id)}
-                        className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg disabled:opacity-60 min-h-[40px]"
-                      >
-                        Guardar confirmação
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmingRuleId(null);
-                          setLegalReference('');
-                        }}
-                        className="px-4 py-2 text-sm font-semibold text-slate-700 border border-slate-300 rounded-lg min-h-[40px]"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmingRuleId(rule.id)}
-                      className="self-start px-4 py-2 text-sm font-semibold text-brand-700 border border-brand-300 rounded-lg hover:bg-brand-50 min-h-[40px]"
-                    >
-                      Confirmar
-                    </button>
-                  )
-                )}
-              </li>
-              );
-            })}
-          </ul>
         </div>
       )}
 

@@ -633,7 +633,7 @@ router.get('/taxes/overview', requireTenant, requirePermission('impostos', 'can_
     const company = companyRes.rows[0];
     const applicableTaxTypes = getApplicableTaxTypes(company.tax_regime);
 
-    const [obligationsRes, calendarRes, unconfirmedRes] = await Promise.all([
+    const [obligationsRes, unconfirmedRes] = await Promise.all([
       client.query(
         `SELECT o.*,
                 g.original_name AS guide_file_name,
@@ -648,17 +648,6 @@ router.get('/taxes/overview', requireTenant, requirePermission('impostos', 'can_
         [applicableTaxTypes]
       ),
       client.query(
-        `SELECT DISTINCT ON (r.tax_type, r.obligation_name)
-                r.id, r.tax_type, r.obligation_name, r.frequency, r.due_rule,
-                r.verification_status, r.legal_reference, r.confirmed_at,
-                m.full_name AS confirmed_by_name
-         FROM legal_calendar_rules r
-         LEFT JOIN company_memberships m ON m.id = r.confirmed_by_membership_id
-         WHERE r.applies_to_regime = 'todos' OR r.applies_to_regime = $1
-         ORDER BY r.tax_type ASC, r.obligation_name ASC, r.company_id NULLS LAST`,
-        [company.tax_regime]
-      ),
-      client.query(
         `SELECT count(*)::int AS c FROM legal_rule_sets WHERE verification_status = 'por_confirmar' AND status = 'active'`
       ),
     ]);
@@ -670,7 +659,6 @@ router.get('/taxes/overview', requireTenant, requirePermission('impostos', 'can_
       applicableTaxTypes,
       defaultPeriods: Object.fromEntries(applicableTaxTypes.map((k) => [k, defaultPeriodForTax(k)])),
       obligations: obligationsRes.rows,
-      calendarRules: calendarRes.rows,
       unconfirmedLegalCount: Number(unconfirmedRes.rows[0]?.c ?? 0),
       integrations: {
         atSubmission: 'Não integrado',

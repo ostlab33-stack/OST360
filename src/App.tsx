@@ -41,7 +41,7 @@ import { SalesView, type SalesTab } from './components/SalesView.tsx';
 import { PurchasesStockView, type PurchasesTab } from './components/PurchasesStockView.tsx';
 import { TreasuryView, type TreasuryTab } from './components/TreasuryView.tsx';
 import { AccountingView, type AccountingTab } from './components/AccountingView.tsx';
-import { TaxesView, type TaxesTab } from './components/TaxesView.tsx';
+import { TaxesView } from './components/TaxesView.tsx';
 import { ReportsView, type ReportsTab } from './components/ReportsView.tsx';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage.tsx';
 import { EmptyState, HelpDrawer, LoadingRows, StateBanner } from './components/ui.tsx';
@@ -98,14 +98,6 @@ interface TodayDashboard {
     severity: 'info' | 'warning' | 'action';
     targetSection: string;
   }>;
-  fiscalCalendar: Array<{
-    tax_type: string;
-    obligation_name: string;
-    frequency: string;
-    due_rule: Record<string, unknown>;
-    verification_status: 'confirmado' | 'por_confirmar';
-  }>;
-  taxRegime: 'geral' | 'ispc';
 }
 
 const HELP_BY_MODULE: Record<string, Array<{ q: string; a: string }>> = {
@@ -166,7 +158,6 @@ export default function App() {
   const [purchasesTab, setPurchasesTab] = useState<PurchasesTab>('documentos');
   const [treasuryTab, setTreasuryTab] = useState<TreasuryTab>('saldos');
   const [accountingTab, setAccountingTab] = useState<AccountingTab>('plano');
-  const [taxesTab, setTaxesTab] = useState<TaxesTab>('obrigacoes');
   const [reportsTab, setReportsTab] = useState<ReportsTab>('relatorios');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -378,9 +369,7 @@ export default function App() {
       return;
     }
     if (section.startsWith('impostos:')) {
-      const sub = section.slice('impostos:'.length) as TaxesTab;
       setActiveModule('impostos');
-      setTaxesTab(sub);
       setSearchQuery('');
       setSearchResults([]);
       return;
@@ -1019,26 +1008,6 @@ export default function App() {
                       )}
                     </section>
 
-                    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                      <div className="px-5 py-4 border-b border-slate-200">
-                        <h2 className="text-sm font-semibold text-slate-900">Obrigações do regime ({today.taxRegime.toUpperCase()})</h2>
-                      </div>
-                      <ul className="divide-y divide-slate-100 text-xs">
-                        {today.fiscalCalendar.map((item, idx) => (
-                          <li key={idx} className="px-5 py-3 flex items-start justify-between gap-3">
-                            <div>
-                              <p className="font-medium text-slate-900">{item.tax_type} · {item.obligation_name}</p>
-                              <p className="text-slate-500 mt-0.5">
-                                {item.frequency === 'monthly' ? 'Mensal' : item.frequency === 'quarterly' ? 'Trimestral' : 'Anual'}
-                              </p>
-                            </div>
-                            <span className={item.verification_status === 'confirmado' ? 'text-emerald-700 font-semibold shrink-0' : 'text-amber-700 font-semibold shrink-0'}>
-                              {item.verification_status === 'confirmado' ? 'Confirmado' : 'Por confirmar'}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
                   </div>
                 </>
               ) : null}
@@ -1094,11 +1063,7 @@ export default function App() {
           )}
 
           {activeModule === 'impostos' && (
-            <TaxesView
-              session={session}
-              activeTab={taxesTab}
-              onTabChange={setTaxesTab}
-            />
+            <TaxesView session={session} />
           )}
 
           {activeModule === 'relatorios' && (
