@@ -10,6 +10,19 @@
   text-align: center;
 }
 
+.employee-import-progress {
+  animation: employee-import-progress 1.4s ease-in-out infinite;
+}
+
+@keyframes employee-import-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
 @media (max-width: 639px) {
   .privacy-policy-copy {
     text-align: left;

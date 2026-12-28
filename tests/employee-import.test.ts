@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
-import { employeeCreateSchema } from '../shared/hrSchemas.ts';
+import { employeeCreateSchema, normalizeImportedGender } from '../shared/hrSchemas.ts';
 
 test('Modelo de colaboradores — rotas, abas, títulos e 2000 linhas', () => {
   const route = fs.readFileSync('server/routes/hr.ts', 'utf8');
@@ -56,6 +56,7 @@ test('Importação de cinco colaboradores — dados válidos não geram erros', 
   headers.forEach((header, index) => {
     sheet.getCell(8, index + 1).value = header;
   });
+
   const rows = Array.from({ length: 5 }, (_, index) => ({
     employee_code: `COL-${String(index + 1).padStart(3, '0')}`,
     full_name: `Colaborador ${index + 1}`,
@@ -147,4 +148,24 @@ test('Importação de cinco colaboradores — dados válidos não geram erros', 
     const parsed = employeeCreateSchema.safeParse(row);
     assert.equal(parsed.success, true, parsed.success ? undefined : parsed.error.issues[0]?.message);
   }
+});
+
+test('Importação normaliza género escrito por extenso', () => {
+  assert.equal(normalizeImportedGender('Masculino'), 'M');
+  assert.equal(normalizeImportedGender('Feminino'), 'F');
+  assert.equal(normalizeImportedGender('Outro'), 'outro');
+  assert.equal(normalizeImportedGender(''), undefined);
+
+  const parsed = employeeCreateSchema.safeParse({
+    employee_code: 'COL-GENDER',
+    full_name: 'Colaborador Teste',
+    id_doc_type: 'bi',
+    id_doc_number: 'BI-TESTE',
+    hire_date: '2026-01-15',
+    base_salary: 45000,
+    gender: normalizeImportedGender('Masculino'),
+    technical_level: 'basico',
+    dependents_count: 0,
+  });
+  assert.equal(parsed.success, true);
 });

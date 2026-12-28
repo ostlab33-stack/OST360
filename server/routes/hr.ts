@@ -14,6 +14,7 @@ import {
   employeeUpdateSchema,
   holidaySchema,
   leaveRequestSchema,
+  normalizeImportedGender,
   overtimeRequestSchema,
   shiftSchema,
 } from '../../shared/hrSchemas.ts';
@@ -50,7 +51,7 @@ const EMPLOYEE_TEMPLATE_COLUMNS = [
   { key: 'id_doc_type', label: 'Tipo de documento', required: true, format: 'Lista', example: 'bi', error: 'Use bi, passaporte ou dire.' },
   { key: 'id_doc_number', label: 'Número do documento', required: true, format: 'Texto', example: '123456789', error: 'Obrigatório, entre 4 e 60 caracteres.' },
   { key: 'birth_date', label: 'Data de nascimento', required: false, format: 'AAAA-MM-DD', example: '1990-05-20', error: 'Use o formato AAAA-MM-DD.' },
-  { key: 'gender', label: 'Género', required: false, format: 'Lista', example: 'M', error: 'Use M, F ou outro.' },
+  { key: 'gender', label: 'Género', required: false, format: 'Lista', example: 'Masculino', error: 'Use Masculino, Feminino ou Outro.' },
   { key: 'nationality', label: 'Nacionalidade', required: false, format: 'Texto', example: 'Moçambicana', error: 'Máximo 80 caracteres.' },
   { key: 'is_foreign', label: 'Estrangeiro', required: false, format: 'sim/não', example: 'não', error: 'Use sim ou não.' },
   { key: 'nuit', label: 'NUIT', required: false, format: 'Texto, 9 dígitos', example: '123456789', error: 'Deve conter exactamente 9 dígitos.' },
@@ -136,7 +137,7 @@ function parseEmployeeRow(
     id_doc_type: normalizeHeader(values.id_doc_type),
     id_doc_number: String(values.id_doc_number ?? '').trim(),
     birth_date: String(values.birth_date ?? '').trim() || undefined,
-    gender: normalizeHeader(values.gender) || undefined,
+    gender: normalizeImportedGender(values.gender),
     nationality: String(values.nationality ?? '').trim() || 'Moçambicana',
     is_foreign: parseBoolean(values.is_foreign),
     nuit: String(values.nuit ?? '').trim() || undefined,
@@ -574,7 +575,7 @@ router.get('/hr/employees/import-template', requireTenant, requirePermission('pe
   ['bi', 'passaporte', 'dire'].forEach((value, index) => {
     lists.getCell(index + 2, 1).value = value;
   });
-  ['M', 'F', 'outro'].forEach((value, index) => {
+  ['Masculino', 'Feminino', 'Outro'].forEach((value, index) => {
     lists.getCell(index + 2, 2).value = value;
   });
   data.departments.forEach((value, index) => {

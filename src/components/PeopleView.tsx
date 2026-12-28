@@ -511,6 +511,7 @@ export function PeopleView({
     ignoredExisting: Array<{ rowNumber: number; employee_code: string }>;
   } | null>(null);
   const [employeeImportLoading, setEmployeeImportLoading] = useState(false);
+  const [employeeImportStage, setEmployeeImportStage] = useState<'preview' | 'commit' | null>(null);
 
   // Contratos
   const [contracts, setContracts] = useState<ContractRecord[]>([]);
@@ -630,6 +631,7 @@ export function PeopleView({
 
   async function previewEmployeeImport(file: File) {
     setEmployeeImportLoading(true);
+    setEmployeeImportStage('preview');
     setMessage(null);
     try {
       const formData = new FormData();
@@ -652,12 +654,14 @@ export function PeopleView({
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao ler o ficheiro.' });
     } finally {
       setEmployeeImportLoading(false);
+      setEmployeeImportStage(null);
     }
   }
 
   async function commitEmployeeImport() {
     if (!employeeImportPreview || employeeImportPreview.validRows.length === 0) return;
     setEmployeeImportLoading(true);
+    setEmployeeImportStage('commit');
     setMessage(null);
     try {
       const result = await apiRequest<{ inserted: number; skippedExisting: number }>(
@@ -679,6 +683,7 @@ export function PeopleView({
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao importar colaboradores.' });
     } finally {
       setEmployeeImportLoading(false);
+      setEmployeeImportStage(null);
     }
   }
 
@@ -940,6 +945,24 @@ export function PeopleView({
                       />
                     </label>
                   </div>
+
+                  {employeeImportLoading && (
+                    <div role="status" aria-live="polite" className="space-y-2">
+                      <p className="text-xs font-medium text-slate-700">
+                        {employeeImportStage === 'commit'
+                          ? 'A guardar os colaboradores...'
+                          : 'A enviar e validar o ficheiro...'}
+                      </p>
+                      <div
+                        role="progressbar"
+                        aria-label="Importação de colaboradores"
+                        aria-valuetext={employeeImportStage === 'commit' ? 'A guardar os colaboradores' : 'A enviar e validar o ficheiro'}
+                        className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
+                      >
+                        <div className="employee-import-progress h-full w-1/3 rounded-full bg-brand-700" />
+                      </div>
+                    </div>
+                  )}
 
                   {employeeImportPreview && (
                     <div className="space-y-3 border-t border-slate-100 pt-4">

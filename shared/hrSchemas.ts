@@ -132,6 +132,19 @@ export const employeeDependentSchema = z.object({
   birth_date: dateIso.optional().nullable().or(z.literal('')),
 });
 
+export function normalizeImportedGender(value: unknown): string | undefined {
+  const normalized = String(value ?? '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (!normalized) return undefined;
+  if (['m', 'masculino'].includes(normalized)) return 'M';
+  if (['f', 'feminino'].includes(normalized)) return 'F';
+  if (['outro', 'outra'].includes(normalized)) return 'outro';
+  return normalized;
+}
+
 export const employeeCreateSchema = z.object({
   employee_code: z.string().trim().min(1, 'Código obrigatório.').max(24),
   full_name: z.string().trim().min(2, 'Nome completo obrigatório.').max(160),
