@@ -366,7 +366,7 @@ router.post('/mfa/setup', requireTenant, async (req: AuthenticatedRequest, res) 
     const otpauthUrl = `otpauth://totp/OST%20Business360:${encodeURIComponent(t.email)}?secret=${secret}&issuer=OST%20Business360&digits=6&period=30`;
     return res.json({ secret, otpauthUrl });
   } catch {
-    return res.status(500).json({ error: 'Não foi possível preparar o MFA. Verifique ENCRYPTION_KEY.' });
+    return res.status(500).json({ error: 'Não foi possível preparar a segurança adicional. Tente novamente.' });
   }
 });
 

@@ -402,7 +402,7 @@ export function SalesView({
           <div className="space-y-6">
             <StateBanner
               tone="info"
-              message="Submissão directa à Autoridade Tributária (AT): Não integrado (formato oficial por confirmar). Pode exportar os dados em CSV abaixo. Integração contabilística prevista na Fase 5."
+              message="Submissão directa à Autoridade Tributária (AT): Não integrado (formato oficial por confirmar). Pode exportar os dados em CSV abaixo. A ligação à contabilidade ainda não está disponível."
             />
 
             {perms?.can_create && (

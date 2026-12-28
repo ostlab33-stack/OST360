@@ -299,7 +299,7 @@ router.post('/hr/employees', requireTenant, requirePermission('pessoas', 'can_cr
     if (pgErr.code === '23505') {
       return res.status(409).json({ error: 'Já existe um colaborador com este código.' });
     }
-    return res.status(500).json({ error: 'Erro ao registar colaborador. Verifique ENCRYPTION_KEY.' });
+    return res.status(500).json({ error: 'Não foi possível registar o colaborador. Tente novamente.' });
   }
 });
 

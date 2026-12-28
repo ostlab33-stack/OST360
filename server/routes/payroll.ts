@@ -524,7 +524,7 @@ router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('sal
       if (empsRes.rows.length === 0) {
         return {
           status: 400,
-          error: 'Não existem colaboradores activos registados no módulo Pessoas para calcular a folha.',
+          error: 'Não existem colaboradores activos registados na área Pessoas para calcular a folha.',
         };
       }
 

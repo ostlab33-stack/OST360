@@ -66,39 +66,39 @@ interface ReportDataset {
 
 const MODULE_FAQS: Array<{ module: string; q: string; a: string }> = [
   {
-    module: 'M1 · Empresa e segurança',
+    module: 'Empresa e segurança',
     q: 'Como é garantido o isolamento entre empresas?',
-    a: 'Todas as tabelas de negócio usam company_id e FORCE ROW LEVEL SECURITY no PostgreSQL, com SET LOCAL aplicado em cada transacção pelo servidor.',
+    a: 'Os dados de cada empresa ficam separados. Nenhuma empresa consegue aceder aos dados de outra.',
   },
   {
-    module: 'M2–M4 · Pessoas, assiduidade e férias',
+    module: 'Pessoas, assiduidade e férias',
     q: 'Quais são os limites legais de horas extra e férias?',
     a: 'Horas extra: máximo 8h/semana, 96h/trimestre e 200h/ano. Férias: 12 dias no 1.º ano e 30 dias nos seguintes (acumulação máxima 60 dias). Confirmar sempre no texto oficial da Lei 13/2023.',
   },
   {
-    module: 'M5 · Salários',
+    module: 'Salários',
     q: 'Como se calcula o IRPS e o INSS?',
     a: 'IRPS segundo a Lei 11/2025 (art. 65-A) e INSS 3% trabalhador + 4% empresa. Folha fechada é imutável; correcções fazem-se por folha de rectificação.',
   },
   {
-    module: 'M8–M10 · Vendas, compras e stock',
+    module: 'Vendas, compras e stock',
     q: 'Posso apagar uma factura emitida?',
     a: 'Não. A numeração é sequencial e os documentos emitidos são imutáveis. Para anular ou corrigir, emita uma Nota de crédito.',
   },
   {
-    module: 'M11–M12 · Tesouraria e contabilidade',
+    module: 'Tesouraria e contabilidade',
     q: 'Porque o plano de contas começa vazio?',
     a: 'Para não inventar contas PGC-NIRF nem PGC-PE. Importe o ficheiro oficial da sua empresa em Contabilidade → Plano de contas. Taxas de câmbio externas: Não integrado.',
   },
   {
-    module: 'M13 · Impostos',
+    module: 'Impostos',
     q: 'A submissão para a AT e INSS é automática?',
     a: 'Não integrado. O sistema apura os mapas rastreáveis, exporta CSV para submissão manual e permite anexar a guia e o comprovativo de pagamento.',
   },
   {
-    module: 'M14 · Assinatura e QR',
+    module: 'Assinatura e QR',
     q: 'A assinatura interna substitui assinatura digital certificada?',
-    a: 'Não. A app regista hash SHA-256 e código QR interno para verificação de integridade. Entidade certificadora qualificada (Lei 3/2017): Não integrado.',
+    a: 'Não. A app usa uma identificação interna e código QR para verificar os documentos. Entidade certificadora qualificada (Lei 3/2017): Não integrado.',
   },
 ];
 
@@ -244,7 +244,7 @@ export function ReportsView({
     setSuccess(null);
     try {
       await apiRequest(`/api/reports/documents/${id}/sign`, { method: 'POST' });
-      setSuccess('Documento assinado e selado com hash SHA-256.');
+      setSuccess('Documento assinado e selado com identificação interna.');
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao assinar documento.');
@@ -287,7 +287,7 @@ export function ReportsView({
     <div className="space-y-6">
       <SectionHeader
         title="Relatórios e documentos"
-        subtitle="Exportação Excel/CSV/PDF, modelos de documentos, assinatura interna SHA-256, código QR e FAQ (M14)"
+        subtitle="Exportação Excel/CSV/PDF, modelos de documentos, assinatura interna, código QR e perguntas frequentes"
       />
 
       <div className="flex flex-wrap gap-2 border-b border-slate-200">
@@ -321,11 +321,11 @@ export function ReportsView({
       {loading ? (
         <LoadingRows rows={5} />
       ) : !overview ? (
-        <EmptyState title="Sem acesso" description="Não foi possível carregar o módulo de relatórios." />
+        <EmptyState title="Sem acesso" description="Não foi possível carregar a área de relatórios." />
       ) : activeTab === 'relatorios' ? (
         <div className="space-y-5">
           {overview.allowedCategories.length === 0 ? (
-            <EmptyState title="Sem módulos disponíveis" description="O seu perfil não tem permissão de leitura em nenhum módulo de origem." />
+            <EmptyState title="Sem áreas disponíveis" description="O seu perfil não tem permissão de leitura em nenhuma área de origem." />
           ) : (
             <>
               <div className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
@@ -603,7 +603,7 @@ export function ReportsView({
                 onChange={(e) => setDocSignNow(e.target.checked)}
                 className="rounded border-slate-300"
               />
-              Assinar e selar imediatamente (SHA-256 + código QR)
+              Assinar e selar imediatamente (código QR)
             </label>
             {canExport && (
               <button
@@ -640,14 +640,14 @@ export function ReportsView({
             <StateBanner
               tone="success"
               title={`Documento válido: ${verifyResult.document.doc_code}`}
-              message={`${verifyResult.document.title} · Estado: ${verifyResult.document.status} · SHA-256: ${verifyResult.document.sha256_hash.slice(0, 16)}…`}
+              message={`${verifyResult.document.title} · Estado: ${verifyResult.document.status} · Identificação: ${verifyResult.document.sha256_hash.slice(0, 16)}…`}
             />
           )}
 
           {overview.documents.length === 0 ? (
             <EmptyState
               title="Arquivo privado vazio"
-              description="Emita um documento no separador Modelos e emissão para gerar o hash SHA-256 e código QR."
+              description="Emita um documento no separador Modelos e emissão para gerar a identificação e o código QR."
             />
           ) : (
             <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
@@ -731,7 +731,7 @@ export function ReportsView({
               <p className="whitespace-pre-wrap text-sm text-slate-800 leading-relaxed">{qrDoc.body_text}</p>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-t border-slate-200 pt-4">
                 <div className="text-xs text-slate-600 space-y-1">
-                  <p>Hash SHA-256: <span className="font-mono text-slate-900 break-all">{qrDoc.sha256_hash}</span></p>
+                  <p>Identificação do documento: <span className="font-mono text-slate-900 break-all">{qrDoc.sha256_hash}</span></p>
                   {qrDoc.signed_by_name && (
                     <p>Assinado internamente por <strong>{qrDoc.signed_by_name}</strong> em {formatDateMz(qrDoc.signed_at)}</p>
                   )}

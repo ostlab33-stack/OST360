@@ -162,7 +162,7 @@ export async function createApp({ includeFrontend = true }: { includeFrontend?: 
       return res.status(403).json({ error: err.message });
     }
     console.error('Erro não tratado na API:', err.message);
-    return res.status(500).json({ error: 'Erro interno do servidor.' });
+    return res.status(500).json({ error: 'Não foi possível concluir a operação.' });
   });
 
   // Frontend Vite em dev ou build estatico em producao

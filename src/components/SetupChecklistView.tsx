@@ -105,41 +105,41 @@ export function SetupChecklistView({
 
   const checks = [
     {
-      label: 'DATABASE_URL (papel app_user, sem BYPASSRLS)',
+      label: 'Ligação à informação da empresa',
       ok: Boolean(status?.databaseConfigured),
-      detail: 'Ligação de runtime à base de dados Neon PostgreSQL.',
+      detail: 'Ligação ao armazenamento de dados da aplicação.',
     },
     {
-      label: 'MIGRATION_DATABASE_URL (papel owner)',
+      label: 'Preparação do armazenamento',
       ok: Boolean(status?.migrationDatabaseConfigured),
-      detail: 'Usada apenas para aplicar migrações e privilégios mínimos do papel app_user.',
+      detail: 'Preparação automática para guardar os dados da empresa.',
     },
     {
-      label: 'NEON_AUTH_BASE_URL',
+      label: 'Início de sessão',
       ok: Boolean(status?.neonAuthConfigured),
-      detail: 'Endpoint base do Neon Auth (e-mail/senha e Google) mantido só no servidor.',
+      detail: 'Acesso por e-mail, palavra-passe ou Google.',
     },
     {
-      label: 'ENCRYPTION_KEY (32 bytes em base64 ou hex)',
+      label: 'Proteção dos dados bancários',
       ok: Boolean(status?.encryptionKeyConfigured),
       detail:
         status?.encryptionKeyState === 'invalid'
-          ? 'A variável existe no servidor, mas não contém exactamente 32 bytes válidos em base64 (44 caracteres) ou hex (64 caracteres).'
-          : 'Cifra AES-256-GCM de contas bancárias, NIB, IBAN e segredos MFA.',
+          ? 'A chave de proteção existe, mas não está correctamente configurada.'
+          : 'Protecção das contas bancárias, NIB, IBAN e dados adicionais de segurança.',
     },
     {
-      label: 'Ligação PostgreSQL & esquema M1–M14',
+      label: 'Ligação e preparação das áreas',
       ok: Boolean(status?.databaseReachable && status?.schemaReady),
       detail: status?.schemaReady
-        ? 'Migrações 001–008 aplicadas e tabelas M1–M14 encontradas.'
-        : 'As migrações são aplicadas automaticamente no arranque com MIGRATION_DATABASE_URL.',
+        ? 'Todas as áreas estão preparadas.'
+        : 'A preparação das áreas será feita automaticamente.',
     },
     {
-      label: 'Isolamento FORCE RLS & papel restrito',
+      label: 'Protecção entre empresas',
       ok: Boolean(status?.rlsVerified),
       detail: status?.appRoleInfo
-        ? `Papel actual: ${status.appRoleInfo.roleName} · BYPASSRLS: ${status.appRoleInfo.bypassRls ? 'SIM (corrigir)' : 'Não'}`
-        : 'Será verificado assim que a ligação PostgreSQL estiver activa.',
+        ? `Acesso actual: ${status.appRoleInfo.bypassRls ? 'requer correção' : 'adequado'}`
+        : 'Será verificado assim que a ligação estiver activa.',
     },
   ];
 
@@ -164,7 +164,7 @@ export function SetupChecklistView({
     return (
       <>
         <p className="px-3 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Menu principal (M1–M14)
+          Menu principal
         </p>
         {NAV_MODULES.map((mod) => {
           const Icon = MODULE_ICONS[mod.key] ?? Home;
@@ -303,7 +303,7 @@ export function SetupChecklistView({
                 ? currentLockedModule.label
                 : activeTab === 'legal'
                   ? 'Regras legais 2026'
-                  : 'Estado da ligação Neon'}
+                  : 'Estado da ligação'}
             </p>
           </div>
           <button
@@ -344,10 +344,10 @@ export function SetupChecklistView({
           <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
             <div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-                Configuração real do ambiente Neon
+                Configuração do sistema
               </h1>
               <p className="mt-2 text-sm text-slate-600 max-w-2xl">
-                Todos os módulos (M1–M14) estão prontos e o menu principal já está visível à esquerda. O início de sessão e o acesso aos dados reais desbloqueiam-se assim que os requisitos obrigatórios (incluindo <span className="font-mono">ENCRYPTION_KEY</span> e papel restrito com <span className="font-mono">FORCE ROW LEVEL SECURITY</span>) estiverem concluídos.
+                Todas as áreas estão prontas e o menu principal já está visível à esquerda. O início de sessão e o acesso aos dados reais ficam disponíveis assim que a configuração obrigatória estiver concluída.
               </p>
             </div>
             <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
@@ -379,7 +379,7 @@ export function SetupChecklistView({
           </div>
 
           {status?.errorMessage && (
-            <StateBanner tone="error" title="Erro ao contactar a base de dados" message={status.errorMessage} />
+            <StateBanner tone="error" title="Erro ao contactar o armazenamento" message={status.errorMessage} />
           )}
 
           {activeTab === 'setup' ? (
@@ -389,7 +389,7 @@ export function SetupChecklistView({
                   <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
                       <Database className="w-4 h-4 text-brand-700" aria-hidden="true" />
-                      <h2 className="text-sm font-semibold text-slate-900">Verificações obrigatórias (M1–M14)</h2>
+                      <h2 className="text-sm font-semibold text-slate-900">Verificações obrigatórias</h2>
                     </div>
                     <span className="text-xs font-mono text-slate-500">
                       {checks.filter((c) => c.ok).length}/{checks.length} prontas
@@ -431,40 +431,34 @@ export function SetupChecklistView({
                     </h2>
 
                     {needsEncryptionKey && (
-                      <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-3">
                         <p className="text-xs font-medium text-slate-800">
-                          1. Gere e adicione <code className="font-mono bg-slate-100 px-1 rounded">ENCRYPTION_KEY</code> no painel <strong>Secrets</strong>:
+                          1. Peça ao administrador para activar a protecção dos dados bancários.
                         </p>
-                        <div className="flex items-center justify-between gap-2 bg-slate-900 text-slate-100 rounded-lg px-3.5 py-2.5 text-xs font-mono">
-                          <span className="truncate">{ENCRYPTION_KEY_CMD}</span>
-                          <button
-                            type="button"
-                            onClick={() => void copyText('enc', ENCRYPTION_KEY_CMD)}
-                            className="inline-flex items-center gap-1 text-slate-300 hover:text-white shrink-0"
-                          >
-                            {copiedId === 'enc' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                            {copiedId === 'enc' ? 'Copiado' : 'Copiar'}
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void copyText('enc', ENCRYPTION_KEY_CMD)}
+                          className="inline-flex items-center gap-1 text-xs text-brand-700 hover:underline shrink-0"
+                        >
+                          {copiedId === 'enc' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedId === 'enc' ? 'Instrução copiada' : 'Copiar instrução'}
+                        </button>
                       </div>
                     )}
 
                     {needsRestrictedRole && (
-                      <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-3">
                         <p className="text-xs font-medium text-slate-800">
-                          {needsEncryptionKey ? '2.' : '1.'} No <strong>Neon SQL Editor</strong>, crie o papel <code className="font-mono bg-slate-100 px-1 rounded">app_user</code> sem <code className="font-mono bg-slate-100 px-1 rounded">BYPASSRLS</code> e actualize <code className="font-mono bg-slate-100 px-1 rounded">DATABASE_URL</code> em <strong>Secrets</strong> para usar esse utilizador (mantenha <code className="font-mono bg-slate-100 px-1 rounded">MIGRATION_DATABASE_URL</code> com <code className="font-mono bg-slate-100 px-1 rounded">{status?.appRoleInfo?.roleName}</code>):
+                          {needsEncryptionKey ? '2.' : '1.'} Peça ao administrador para preparar o acesso protegido aos dados da empresa.
                         </p>
-                        <div className="relative bg-slate-900 text-slate-100 rounded-lg p-3.5 text-xs font-mono overflow-x-auto">
-                          <button
-                            type="button"
-                            onClick={() => void copyText('sql', APP_USER_SQL)}
-                            className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 text-slate-300 hover:text-white bg-slate-800 px-2 py-1 rounded"
-                          >
-                            {copiedId === 'sql' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                            {copiedId === 'sql' ? 'Copiado' : 'Copiar'}
-                          </button>
-                          <pre className="pr-20 leading-relaxed">{APP_USER_SQL}</pre>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void copyText('sql', APP_USER_SQL)}
+                          className="inline-flex items-center gap-1 text-xs text-brand-700 hover:underline shrink-0"
+                        >
+                          {copiedId === 'sql' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedId === 'sql' ? 'Instrução copiada' : 'Copiar instrução'}
+                        </button>
                       </div>
                     )}
                   </div>
@@ -478,14 +472,12 @@ export function SetupChecklistView({
                     <h2 className="text-sm font-semibold text-slate-900">Sequência após configurar</h2>
                   </div>
                   <ol className="text-xs text-slate-700 space-y-2.5 list-decimal pl-4 leading-relaxed">
+                    <li>Guarde as definições de protecção e ligação nos locais indicados pelo administrador.</li>
                     <li>
-                      Guarde <code className="font-mono bg-slate-100 px-1 rounded">ENCRYPTION_KEY</code> e a nova <code className="font-mono bg-slate-100 px-1 rounded">DATABASE_URL</code> (com <code className="font-mono bg-slate-100 px-1 rounded">app_user</code>) em <strong>Secrets</strong>.
+                      Ao reiniciar a aplicação, as permissões de acesso serão aplicadas automaticamente.
                     </li>
                     <li>
-                      Ao reiniciar o servidor, os privilégios mínimos em todas as tabelas e funções serão aplicados automaticamente.
-                    </li>
-                    <li>
-                      Registe o domínio desta aplicação em <strong>Trusted Domains</strong> no Neon Auth.
+                      Confirme o domínio desta aplicação nas definições de acesso.
                     </li>
                     <li>
                       Clique em <strong>Verificar ligação</strong> para abrir o início de sessão e o menu completo da sua empresa.
@@ -498,7 +490,7 @@ export function SetupChecklistView({
                   <div className="text-xs text-slate-600 space-y-1.5">
                     <p>Envio de e-mails (convites): <span className="font-semibold text-amber-700">Não integrado</span></p>
                     <p>Portal da AT / SAF-T: <span className="font-semibold text-amber-700">Não integrado</span></p>
-                    <p>Armazenamento de ficheiros: <span className="font-medium text-slate-900">PostgreSQL privado (RLS)</span></p>
+                    <p>Armazenamento de ficheiros: <span className="font-medium text-slate-900">Protegido por empresa</span></p>
                     <p>Fuso e moeda: <span className="font-mono text-slate-900">Africa/Maputo · MZN</span></p>
                   </div>
                 </div>
@@ -508,7 +500,7 @@ export function SetupChecklistView({
           <div className="space-y-6">
             <StateBanner
               tone="info"
-              message="Consulta de referência às fórmulas estatutárias carregadas no motor de cálculo (Leis de 29/12/2025, BR I Série n.º 248). A gravação de novas vigências e aprovação auditada ficam disponíveis após ligar o Neon PostgreSQL."
+              message="Consulta de referência às fórmulas estatutárias carregadas no sistema (Leis de 29/12/2025, BR I Série n.º 248). A gravação de novas vigências e aprovação ficam disponíveis após concluir a ligação."
             />
 
             <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">

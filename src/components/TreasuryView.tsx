@@ -257,11 +257,11 @@ export function TreasuryView({
                   <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">{formatMzn(data.forecast.currentBalance)}</p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs text-slate-500">A receber (M8)</p>
+                  <p className="text-xs text-slate-500">A receber</p>
                   <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-emerald-700">+{formatMzn(data.forecast.openReceivables)}</p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs text-slate-500">A pagar (M9)</p>
+                  <p className="text-xs text-slate-500">A pagar</p>
                   <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-amber-700">−{formatMzn(data.forecast.openPayables)}</p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -472,7 +472,7 @@ export function TreasuryView({
 
           {activeTab === 'cambios' && (
             <div className="space-y-6">
-              <StateBanner tone="info" message={`API externa de câmbios: ${data.fxApiStatus}. Registe manualmente as taxas oficiais (ex.: USD, ZAR, EUR para MZN).`} />
+              <StateBanner tone="info" message={`Taxas de câmbio externas: ${data.fxApiStatus}. Registe manualmente as taxas oficiais (ex.: USD, ZAR, EUR para MZN).`} />
               {perms?.can_create && (
                 <form onSubmit={(e) => void handleSaveFx(e)} className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
                   <input type="text" maxLength={3} required value={fxForm.currency} onChange={(e) => setFxForm({ ...fxForm, currency: e.target.value.toUpperCase() })} placeholder="USD" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]" />

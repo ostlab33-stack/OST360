@@ -158,7 +158,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
         tasks.push({
           id: 'hr-contracts-expiring',
           title: `${cExp} contrato(s) a terminar nos próximos 30 dias`,
-          detail: 'Reveja renovações ou adendas no módulo Pessoas.',
+          detail: 'Reveja renovações ou adendas na área Pessoas.',
           severity: 'warning',
           targetSection: 'pessoas:contratos',
         });
@@ -225,7 +225,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
         tasks.push({
           id: 'payroll-inss-deadline',
           title: 'Prazo INSS do mês anterior: até ao dia 10',
-          detail: 'Exporte o mapa INSS (3% + 4%) no módulo Salários.',
+          detail: 'Exporte o mapa INSS (3% + 4%) na área Salários.',
           severity: 'info',
           targetSection: 'salarios:mapas',
         });
@@ -284,7 +284,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
         tasks.push({
           id: 'sales-overdue',
           title: `${cOverdue} factura(s) de venda vencida(s) por cobrar`,
-          detail: 'Consulte a antiguidade de saldos e registe cobranças no módulo Vendas.',
+          detail: 'Consulte a antiguidade de saldos e registe cobranças na área Vendas.',
           severity: 'warning',
           targetSection: 'vendas:antiguidade',
         });
@@ -302,7 +302,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
         tasks.push({
           id: 'stock-low',
           title: `${cLowStock} artigo(s) no stock mínimo ou abaixo`,
-          detail: 'Reveja reposição no módulo Compras > Stock e armazéns.',
+          detail: 'Reveja reposição na área Compras > Stock e armazéns.',
           severity: 'warning',
           targetSection: 'compras:stock',
         });
@@ -327,7 +327,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
         tasks.push({
           id: 'treasury-unreconciled',
           title: `${cUnrec} linha(s) de extracto bancário por reconciliar`,
-          detail: 'Associe os movimentos no módulo Dinheiro > Reconciliação.',
+          detail: 'Associe os movimentos na área Dinheiro > Reconciliação.',
           severity: 'warning',
           targetSection: 'dinheiro:reconciliacao',
         });

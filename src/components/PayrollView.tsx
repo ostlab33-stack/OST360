@@ -485,7 +485,7 @@ export function PayrollView({
           <div className="space-y-6">
             <StateBanner
               tone="info"
-              message="Integração contabilística prevista na Fase 5 (M12). As folhas fechadas e pagas ficam imutáveis na base de dados; correcções fazem-se por folha de rectificação."
+              message="A ligação à contabilidade ainda não está disponível. As folhas fechadas e pagas ficam protegidas; correcções fazem-se por folha de rectificação."
             />
 
             {perms?.can_create && (
@@ -534,7 +534,7 @@ export function PayrollView({
             ) : runs.length === 0 ? (
               <EmptyState
                 title="Ainda não existem folhas de salários"
-                description="Crie a primeira folha mensal acima. Certifique-se de que existem colaboradores activos no módulo Pessoas."
+                description="Crie a primeira folha mensal acima. Certifique-se de que existem colaboradores activos na área Pessoas."
               />
             ) : (
               <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
@@ -1118,7 +1118,7 @@ export function PayrollView({
             ) : !portalData?.linkedEmployee ? (
               <EmptyState
                 title="Conta sem ficha de colaborador associada"
-                description="Peça ao administrador ou RH para associar o seu utilizador à ficha de colaborador no módulo Pessoas."
+                description="Peça ao administrador ou RH para associar o seu utilizador à ficha de colaborador na área Pessoas."
               />
             ) : portalData.payslips.length === 0 ? (
               <EmptyState

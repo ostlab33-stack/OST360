@@ -807,7 +807,7 @@ export function PeopleView({
             <div className="space-y-6">
               <SectionHeader
                 title="Colaboradores"
-                subtitle="Base única usada por assiduidade e salários. Documentos e contas bancárias cifrados (AES-256-GCM)."
+                subtitle="Base única usada por assiduidade e salários. Documentos e contas bancárias protegidos."
               />
 
               {quota && (
@@ -1193,7 +1193,7 @@ export function PeopleView({
                 <StateBanner
                   tone="info"
                   title={`Período ${month} fechado (imutável)`}
-                  message={`Total de ${attendanceClosed.total_records} registo(s) e ${attendanceClosed.total_absences} falta(s). Alimentará os salários na Fase 3.`}
+                  message={`Total de ${attendanceClosed.total_records} registo(s) e ${attendanceClosed.total_absences} falta(s). Esta informação será usada nos salários.`}
                 />
               )}
 

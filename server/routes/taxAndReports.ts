@@ -1109,7 +1109,7 @@ router.get('/reports/overview', requireTenant, requirePermission('relatorios', '
       templates: templatesRes.rows,
       documents: docsRes.rows,
       allowedVariables: ALLOWED_TEMPLATE_VARIABLES,
-      digitalSignatureStatus: 'Assinatura interna SHA-256 (Entidade certificadora qualificada Lei 3/2017: Não integrado)',
+      digitalSignatureStatus: 'Assinatura interna (Entidade certificadora qualificada Lei 3/2017: Não integrado)',
     };
   });
 
@@ -1124,7 +1124,7 @@ router.get('/reports/data', requireTenant, requirePermission('relatorios', 'can_
   }
   const allowed = resolveAllowedCategories(t);
   if (!allowed.includes(category)) {
-    return res.status(403).json({ error: 'Sem permissão para consultar dados deste módulo.' });
+    return res.status(403).json({ error: 'Sem permissão para consultar estes dados.' });
   }
 
   const now = new Date();
@@ -1150,7 +1150,7 @@ router.get('/reports/export', requireTenant, requirePermission('relatorios', 'ca
   }
   const allowed = resolveAllowedCategories(t);
   if (!allowed.includes(category)) {
-    return res.status(403).json({ error: 'Sem permissão para exportar dados deste módulo.' });
+    return res.status(403).json({ error: 'Sem permissão para exportar estes dados.' });
   }
 
   const now = new Date();

@@ -120,7 +120,7 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
           !appRoleInfo.isSuperuser;
       }
     } catch (err) {
-      errorMessage = err instanceof Error ? err.message : 'Erro ao ligar ao PostgreSQL.';
+      errorMessage = 'Não foi possível ligar ao armazenamento de dados.';
     } finally {
       client?.release();
     }

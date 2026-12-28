@@ -143,7 +143,7 @@ export async function requireJwtAuth(
 
   if (!process.env.NEON_AUTH_BASE_URL?.trim() || !process.env.DATABASE_URL?.trim()) {
     return res.status(503).json({
-      error: 'Serviço de autenticação ou base de dados ainda não configurado.',
+      error: 'O início de sessão ou o armazenamento ainda não está configurado.',
     });
   }
 
@@ -287,7 +287,7 @@ export function requirePermission(moduleKey: ModuleKey, action: ActionKey) {
     const perm = req.tenant.permissions[moduleKey];
     if (!perm || !perm[action]) {
       return res.status(403).json({
-        error: 'Sem permissão para executar esta acção neste módulo.',
+        error: 'Sem permissão para executar esta acção nesta área.',
       });
     }
     return next();

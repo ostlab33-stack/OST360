@@ -499,7 +499,7 @@ export function SettingsView({
             <div className="space-y-6">
               <SectionHeader
                 title="Contas bancárias e carteiras móveis"
-                subtitle="Os números completos, NIB e IBAN são cifrados com AES-256-GCM no servidor."
+                subtitle="Os números completos, NIB e IBAN são protegidos."
               />
               {perms?.definicoes.can_create && (
                 <form
@@ -846,7 +846,7 @@ export function SettingsView({
               {permRows.length > 0 && (
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
                   <p className="text-sm font-semibold text-slate-900">Resumo de permissões (perfil RH / Contabilista / Supervisor / Colaborador)</p>
-                  <p className="text-xs text-slate-600">As permissões são validadas exclusivamente no servidor em cada pedido API.</p>
+                  <p className="text-xs text-slate-600">As permissões são verificadas sempre que utiliza a aplicação.</p>
                 </div>
               )}
             </div>
@@ -1088,7 +1088,7 @@ export function SettingsView({
             <div className="space-y-6">
               <SectionHeader
                 title="Exportações e cópias de segurança"
-                subtitle="Cada exportação é isolada por empresa e acompanhada de checksum SHA-256."
+                subtitle="Cada exportação é isolada por empresa e inclui uma identificação de integridade."
               />
               {perms?.exportacoes.can_export && (
                 <div className="flex flex-wrap gap-3">
@@ -1103,7 +1103,7 @@ export function SettingsView({
                       onClick={async () => {
                         try {
                           await apiRequest('/api/exports', { method: 'POST', body: JSON.stringify({ export_type: type }) });
-                          setMessage({ tone: 'success', text: 'Exportação gerada e gravada com checksum SHA-256.' });
+                          setMessage({ tone: 'success', text: 'Exportação gerada e guardada com identificação de integridade.' });
                           void loadTab('exportacoes');
                         } catch (err) {
                           setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao exportar.' });
@@ -1123,7 +1123,7 @@ export function SettingsView({
                 <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                      <tr><th className="px-4 py-2.5">Data</th><th className="px-4 py-2.5">Tipo</th><th className="px-4 py-2.5">SHA-256</th><th className="px-4 py-2.5 text-right">Ficheiro</th></tr>
+                      <tr><th className="px-4 py-2.5">Data</th><th className="px-4 py-2.5">Tipo</th><th className="px-4 py-2.5">Identificação</th><th className="px-4 py-2.5 text-right">Ficheiro</th></tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {exportsList.map((ex) => (

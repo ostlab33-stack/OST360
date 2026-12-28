@@ -228,7 +228,7 @@ export function TaxesView({
         subtitle={
           overview
             ? `Regime ${overview.taxRegime === 'ispc' ? 'ISPC (Lei 9/2025)' : 'Geral — IVA e IRPC (Leis 10/2025 e 12/2025)'} · Apenas impostos aplicáveis à empresa`
-            : 'Obrigações fiscais rastreáveis até aos documentos de origem (M13)'
+            : 'Obrigações fiscais rastreáveis até aos documentos de origem'
         }
         action={
           <button

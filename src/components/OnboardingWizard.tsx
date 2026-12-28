@@ -332,7 +332,7 @@ export function OnboardingWizard({
             {step === 3 && (
               <div className="space-y-4 text-sm">
                 <p className="text-slate-600">
-                  Confirme os dados principais antes de criar a empresa. Será automaticamente criado o estabelecimento <strong>SEDE</strong> e o seu perfil de <strong>Admin</strong> com isolamento estrito por empresa (<span className="font-mono">FORCE RLS</span>).
+                  Confirme os dados principais antes de criar a empresa. Será automaticamente criado o estabelecimento <strong>SEDE</strong> e o seu perfil de <strong>Admin</strong>, com os dados separados dos restantes clientes.
                 </p>
                 <dl className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
                   <div className="flex justify-between px-4 py-2.5"><dt className="text-slate-500">Empresa</dt><dd className="font-medium text-slate-900">{name || '—'}</dd></div>

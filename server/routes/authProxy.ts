@@ -151,13 +151,13 @@ emailWebhookRouter.post('/', async (req, res) => {
         `<div style="font-family:Arial,sans-serif;color:#0f172a"><h1>OST Business360</h1><p>Abra o link abaixo para continuar:</p><p><a href="${link}" style="color:#0f5c4d;font-weight:bold">Continuar</a></p><p>Se não pediu esta mensagem, ignore-a.</p></div>`
       );
     } else {
-      return res.status(400).json({ error: 'Evento Neon Auth não suportado.' });
+      return res.status(400).json({ error: 'Evento de autenticação não suportado.' });
     }
 
     return res.status(200).json({ ok: true });
   } catch (err) {
     console.error('Erro no webhook de email Neon Auth:', err);
-    return res.status(401).json({ error: 'Webhook de email inválido.' });
+    return res.status(401).json({ error: 'Mensagem de autenticação inválida.' });
   }
 });
 
@@ -217,7 +217,7 @@ router.post('/sign-in/email', async (req, res) => {
   }
   const target = getValidatedAuthTarget('/sign-in/email');
   if (!target) {
-    return res.status(503).json({ error: 'Neon Auth não configurado (NEON_AUTH_BASE_URL em falta).' });
+    return res.status(503).json({ error: 'O início de sessão ainda não está configurado.' });
   }
   const origin = resolveRequestOrigin(req);
 
@@ -264,7 +264,7 @@ router.post('/sign-in/email', async (req, res) => {
 
     if (!jwt) {
       return res.status(502).json({
-        error: 'Neon Auth não devolveu um token JWT. Verifique a configuração JWT/JWKS no painel da Neon.',
+        error: 'Não foi possível concluir o início de sessão. Tente novamente.',
       });
     }
 
@@ -274,7 +274,7 @@ router.post('/sign-in/email', async (req, res) => {
     });
   } catch (err) {
     console.error('Erro no proxy Neon Auth sign-in:', err);
-    return res.status(502).json({ error: 'Não foi possível contactar o serviço Neon Auth.' });
+    return res.status(502).json({ error: 'Não foi possível concluir o início de sessão. Tente novamente.' });
   }
 });
 
@@ -285,7 +285,7 @@ router.post('/sign-up/email', async (req, res) => {
   }
   const target = getValidatedAuthTarget('/sign-up/email');
   if (!target) {
-    return res.status(503).json({ error: 'Neon Auth não configurado (NEON_AUTH_BASE_URL em falta).' });
+    return res.status(503).json({ error: 'O início de sessão ainda não está configurado.' });
   }
   const origin = resolveRequestOrigin(req);
 
@@ -336,7 +336,7 @@ router.post('/sign-up/email', async (req, res) => {
     });
   } catch (err) {
     console.error('Erro no proxy Neon Auth sign-up:', err);
-    return res.status(502).json({ error: 'Não foi possível contactar o serviço Neon Auth.' });
+    return res.status(502).json({ error: 'Não foi possível concluir o início de sessão. Tente novamente.' });
   }
 });
 
@@ -358,12 +358,12 @@ function forwardSafeCookies(upstream: Response, res: { setHeader: (name: string,
 router.get('/google-url', async (req, res) => {
   const base = getAuthBaseUrl();
   if (!base) {
-    return res.status(503).json({ error: 'Neon Auth não configurado.' });
+    return res.status(503).json({ error: 'O início de sessão ainda não está configurado.' });
   }
   const allowedOrigin = resolveRequestOrigin(req);
   const target = getValidatedAuthTarget('/sign-in/social');
   if (!target) {
-    return res.status(503).json({ error: 'Endpoint Neon Auth inválido.' });
+    return res.status(503).json({ error: 'A ligação de início de sessão é inválida.' });
   }
   try {
     const upstream = await fetch(target, {
@@ -387,12 +387,12 @@ router.get('/google-url', async (req, res) => {
         `HTTP ${upstream.status}`;
       console.error('Neon Auth Google Sign-In falhou:', upstream.status, upstreamDetail);
       return res.status(502).json({
-        error: `Google Sign-In não disponível nesta instância Neon Auth (${upstreamDetail}). Origem enviada: ${allowedOrigin}. Verifique Trusted Domains e OAuth Google na Neon, ou entre com e-mail e palavra-passe.`,
+        error: 'O início de sessão com Google não está disponível. Tente novamente ou entre com e-mail e palavra-passe.',
       });
     }
     return res.json({ url: data.url });
   } catch {
-    return res.status(502).json({ error: 'Falha ao iniciar autenticação Google na Neon.' });
+    return res.status(502).json({ error: 'Não foi possível iniciar sessão com Google.' });
   }
 });
 
@@ -404,7 +404,7 @@ router.post('/exchange-verifier', async (req, res) => {
   const origin = resolveRequestOrigin(req);
   const sessionUrl = getValidatedAuthTarget(`/get-session?neon_auth_session_verifier=${encodeURIComponent(verifier)}`);
   if (!sessionUrl) {
-    return res.status(503).json({ error: 'Neon Auth não configurado.' });
+    return res.status(503).json({ error: 'O início de sessão ainda não está configurado.' });
   }
   try {
     const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
@@ -463,7 +463,7 @@ router.post('/exchange-verifier', async (req, res) => {
 
     if (!jwt) {
       return res.status(502).json({
-        error: 'Neon Auth não devolveu um token JWT após o login Google. Verifique JWT/JWKS na Neon.',
+        error: 'Não foi possível concluir o início de sessão com Google. Tente novamente.',
       });
     }
 
@@ -473,7 +473,7 @@ router.post('/exchange-verifier', async (req, res) => {
     });
   } catch (err) {
     console.error('Erro ao trocar verificador Neon Auth:', err);
-    return res.status(502).json({ error: 'Falha ao validar retorno Google no Neon Auth.' });
+    return res.status(502).json({ error: 'Não foi possível validar o início de sessão com Google.' });
   }
 });
 

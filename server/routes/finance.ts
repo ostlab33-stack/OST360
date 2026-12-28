@@ -410,7 +410,7 @@ router.post('/accounting/accounts/import', requireTenant, requirePermission('con
 
     return res.status(201).json(out);
   } catch {
-    return res.status(400).json({ error: 'Erro ao ler ficheiro PGC. Colunas esperadas: Código; Designação; Classe (ativo/passivo/capital_proprio/rendimento/gasto); Movimento (sim/nao).' });
+    return res.status(400).json({ error: 'Erro ao ler ficheiro PGC. Colunas esperadas: Código; Designação; Tipo de conta (ativo/passivo/capital próprio/rendimento/gasto); Movimento (sim/não).' });
   }
 });
 

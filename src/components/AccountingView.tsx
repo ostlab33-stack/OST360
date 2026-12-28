@@ -493,7 +493,7 @@ export function AccountingView({
                 </form>
               )}
               {data.closures.length === 0 ? (
-                <EmptyState title="Sem períodos fechados" description="O fecho mensal/anual bloqueia novos lançamentos nesse período na base de dados." />
+                <EmptyState title="Sem períodos fechados" description="O fecho mensal/anual bloqueia novos lançamentos nesse período." />
               ) : (
                 <ul className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 text-sm">
                   {data.closures.map((c) => (

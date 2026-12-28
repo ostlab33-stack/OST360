@@ -456,7 +456,7 @@ router.post('/bank-accounts', requireTenant, requirePermission('definicoes', 'ca
     return res.status(201).json(created);
   } catch (err) {
     console.error('Erro ao gravar conta bancária:', err);
-    return res.status(500).json({ error: 'Erro ao gravar conta bancária. Verifique ENCRYPTION_KEY.' });
+    return res.status(500).json({ error: 'Não foi possível guardar a conta bancária. Tente novamente.' });
   }
 });
 

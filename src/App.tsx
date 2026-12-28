@@ -109,20 +109,20 @@ interface TodayDashboard {
 
 const HELP_BY_MODULE: Record<string, Array<{ q: string; a: string }>> = {
   inicio: [
-    { q: 'O que aparece em "O que fazer hoje"?', a: 'Apenas pendências reais da base de dados da sua empresa em todos os módulos (M1–M14): configuração inicial, contratos, férias, salários, facturas vencidas, stock mínimo, reconciliação, plano PGC, obrigações fiscais e pedidos de RH.' },
-    { q: 'Existem dados simulados nesta app?', a: 'Não. Sem ligação Neon configurada é apresentada a lista de verificação real. Integrações externas sem credenciais aparecem explicitamente como "Não integrado".' },
+    { q: 'O que aparece em "O que fazer hoje"?', a: 'Apenas pendências reais da sua empresa: configuração inicial, contratos, férias, salários, facturas vencidas, stock mínimo, reconciliação, plano PGC, obrigações fiscais e pedidos de RH.' },
+    { q: 'Existem dados simulados nesta app?', a: 'Não. Sem ligação configurada é apresentada a lista de verificação real. Integrações externas sem credenciais aparecem explicitamente como "Não integrado".' },
   ],
   pessoas: [
     { q: 'Quem pode ver processos disciplinares e cessações?', a: 'Acesso restrito exclusivamente a Admin e RH, com auditoria completa e validação dos limites da Lei 13/2023.' },
     { q: 'Como funciona o portal do colaborador?', a: 'Cada colaborador acede apenas aos seus dados, recibos, férias, faltas e pode pedir actualização de dados sujeita a aprovação de RH/Admin.' },
   ],
   salarios: [
-    { q: 'Posso editar uma folha depois de fechada?', a: 'Não. As folhas fechadas ou pagas são protegidas por gatilhos na base de dados. Para correcções, crie uma folha de rectificação ligada à folha original.' },
+    { q: 'Posso editar uma folha depois de fechada?', a: 'Não. As folhas fechadas ou pagas ficam protegidas. Para correcções, crie uma folha de rectificação ligada à folha original.' },
     { q: 'Quando devem ser entregues IRPS e INSS?', a: 'O INSS (3% trabalhador + 4% empresa) entrega-se até ao dia 10 do mês seguinte. O IRPS retido na fonte entrega-se até ao dia 20 do mês seguinte.' },
     { q: 'O que vê um colaborador no portal?', a: 'Apenas os seus próprios recibos fechados ou pagos e a sua declaração anual de rendimentos.' },
   ],
   vendas: [
-    { q: 'Posso editar ou apagar uma factura emitida?', a: 'Não. Depois de emitida com numeração sequencial, é imutável na base de dados. Use uma Nota de crédito para anular ou rectificar.' },
+    { q: 'Posso editar ou apagar uma factura emitida?', a: 'Não. Depois de emitida com numeração sequencial, fica protegida. Use uma Nota de crédito para anular ou rectificar.' },
     { q: 'Qual é o efeito do regime ISPC?', a: 'As empresas no regime ISPC emitem facturas obrigatórias sem liquidação de IVA (Lei 9/2025).' },
   ],
   compras: [
@@ -137,14 +137,14 @@ const HELP_BY_MODULE: Record<string, Array<{ q: string; a: string }>> = {
     { q: 'Posso corrigir um lançamento errado?', a: 'Não se apagam nem se editam lançamentos. Utilize o botão Estornar para lançar o movimento inverso.' },
   ],
   impostos: [
-    { q: 'A entrega à AT e ao INSS é automática?', a: 'Não integrado. O módulo apura os valores a partir dos documentos reais, exporta CSV e permite anexar a guia e o comprovativo.' },
-    { q: 'Porque não vejo IVA ou IRPC?', a: 'O módulo apresenta apenas os impostos do regime fiscal configurado para a sua empresa (Geral ou ISPC).' },
+    { q: 'A entrega à AT e ao INSS é automática?', a: 'Não integrado. A área apura os valores a partir dos documentos reais, exporta CSV e permite anexar a guia e o comprovativo.' },
+    { q: 'Porque não vejo IVA ou IRPC?', a: 'A área apresenta apenas os impostos do regime fiscal configurado para a sua empresa (Geral ou ISPC).' },
   ],
   relatorios: [
-    { q: 'Como funciona o código QR nos documentos?', a: 'Cada documento arquivado recebe um hash SHA-256 e um código de verificação único dentro da empresa. A assinatura certificada (Lei 3/2017) está marcada como Não integrado.' },
+    { q: 'Como funciona o código QR nos documentos?', a: 'Cada documento arquivado recebe um código de verificação único dentro da empresa. A assinatura certificada (Lei 3/2017) está marcada como Não integrado.' },
   ],
   definicoes: [
-    { q: 'Como funciona o isolamento de dados?', a: 'Cada pedido autenticado define a empresa na transacção PostgreSQL (SET LOCAL) com FORCE ROW LEVEL SECURITY. Nenhuma empresa consegue aceder a registos, ficheiros ou exportações de outra.' },
+    { q: 'Como funciona o isolamento de dados?', a: 'Os dados de cada empresa ficam separados. Nenhuma empresa consegue aceder a registos, ficheiros ou exportações de outra.' },
     { q: 'Quem cria pode aprovar?', a: 'Não, quando existem dois ou mais utilizadores activos na empresa. Se houver apenas um utilizador activo, a aprovação é permitida e explicitamente auditada.' },
     { q: 'Como alterar uma tabela legal sem estragar meses antigos?', a: 'Crie uma nova vigência em rascunho com nova data de início. Ao aprovar, a versão anterior fica preservada como substituída para períodos passados.' },
   ],
@@ -411,7 +411,7 @@ export default function App() {
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="w-full max-w-md space-y-3">
           <AppLogo className="w-52" />
-          <p className="text-sm text-slate-600">A verificar estado do servidor e isolamento da base de dados...</p>
+          <p className="text-sm text-slate-600">A verificar o estado do sistema...</p>
           <LoadingRows rows={3} />
         </div>
       </div>
@@ -1122,8 +1122,8 @@ export default function App() {
             activeModule !== 'impostos' &&
             activeModule !== 'relatorios' && (
               <EmptyState
-                title={`${currentModule.label} — Fase ${currentModule.phase}`}
-                description={`${currentModule.description} Este módulo será implementado na Fase ${currentModule.phase}, após confirmação da Fase 6 (M13–M14).`}
+                title={currentModule.label}
+                description={`${currentModule.description} Esta área ainda não está disponível.`}
                 action={
                   <button
                     type="button"

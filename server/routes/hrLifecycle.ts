@@ -414,7 +414,7 @@ router.get('/hr/recruitment', requireTenant, requirePermission('pessoas', 'can_v
     return {
       openings: openings.rows,
       applications: applications.rows,
-      publicPortalStatus: 'Não integrado (submissão externa anónima desactivada para preservar isolamento estrito RLS)',
+      publicPortalStatus: 'Não integrado (envio externo desactivado para proteger os dados)',
     };
   });
   res.json(data);

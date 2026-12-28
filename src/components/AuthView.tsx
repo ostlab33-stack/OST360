@@ -192,7 +192,7 @@ export function AuthView({
 
           <p className="flex items-center justify-center gap-1.5 text-xs text-slate-500 pt-1">
             <ShieldCheck className="w-3.5 h-3.5 text-brand-700" aria-hidden="true" />
-            Sessão verificada via Neon Auth (JWKS) · Dados isolados por empresa
+            Sessão protegida · Dados isolados por empresa
           </p>
         </div>
       </div>
