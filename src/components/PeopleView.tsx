@@ -536,7 +536,7 @@ function EmployeeFormFields({
       </section>
 
       <div className="flex justify-end gap-2">
-        {editing && <button type="button" onClick={onCancel} className="px-4 py-2 text-xs font-semibold border border-slate-300 rounded-lg">Cancelar</button>}
+        <button type="button" onClick={onCancel} className="px-4 py-2 text-xs font-semibold border border-slate-300 rounded-lg">Cancelar</button>
         <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">
           {editing ? 'Guardar alterações' : 'Registar colaborador'}
         </button>
@@ -564,6 +564,7 @@ export function PeopleView({
   const [quota, setQuota] = useState<ForeignQuotaSummary | null>(null);
   const [expiringDocs, setExpiringDocs] = useState<Array<{ employee_id: string; full_name: string; label: string; expiry_date: string; days_left: number }>>([]);
   const [empForm, setEmpForm] = useState<EmployeeFormState>({ ...EMPTY_EMPLOYEE_FORM });
+  const [employeeFormOpen, setEmployeeFormOpen] = useState(false);
   const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
   const [employeeFieldErrors, setEmployeeFieldErrors] = useState<Record<string, string>>({});
   const [lookups, setLookups] = useState<EmployeeLookups>({
@@ -1143,6 +1144,7 @@ export function PeopleView({
       setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
       setEditingEmployeeId(null);
       setEmployeeFieldErrors({});
+      setEmployeeFormOpen(false);
       setMessage({ tone: 'success', text: editingEmployeeId ? 'Colaborador actualizado.' : 'Colaborador registado com dados cifrados.' });
       void loadTab('colaboradores');
     } catch (err) {
@@ -1154,6 +1156,7 @@ export function PeopleView({
     const detail = await apiRequest<NonNullable<typeof empDetail>>(`/api/hr/employees/${employee.id}/history`);
     setEmpDetail(detail);
     setEditingEmployeeId(employee.id);
+    setEmployeeFormOpen(true);
     setSelectedEmpId(null);
     setEmployeeFieldErrors({});
     setEmpForm({
@@ -1224,6 +1227,49 @@ export function PeopleView({
       return null;
     }
   })();
+  const employeeDashboardToday = maputoToday();
+  const activeEmployees = employees.filter((employee) => employee.status === 'active');
+  const inactiveEmployees = employees.filter((employee) => employee.status === 'inactive');
+  const terminatedEmployees = employees.filter((employee) => employee.status === 'terminated');
+  const monthlyBasePayroll = activeEmployees.reduce((sum, employee) => sum + (Number(employee.base_salary) || 0), 0);
+  const averageBaseSalary = activeEmployees.length ? monthlyBasePayroll / activeEmployees.length : 0;
+  const activeHiresLast30Days = activeEmployees.filter((employee) => {
+    const daysSinceHire = daysBetween(String(employee.hire_date).slice(0, 10), employeeDashboardToday);
+    return daysSinceHire >= 0 && daysSinceHire <= 30;
+  }).length;
+  const paymentDetailsMissing = activeEmployees.filter((employee) => (
+    employee.payment_method === 'transferencia'
+      ? !employee.bank_account_last4 || !employee.bank_nib_last4
+      : ['mpesa', 'emola', 'mkesh'].includes(employee.payment_method)
+        ? !employee.mobile_money_number?.trim()
+        : false
+  )).length;
+  const departmentCounts = new Map<string, number>();
+  for (const employee of activeEmployees) {
+    const departmentName = employee.department_name?.trim() || 'Sem departamento';
+    departmentCounts.set(departmentName, (departmentCounts.get(departmentName) ?? 0) + 1);
+  }
+  const topDepartments = [...departmentCounts.entries()]
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0], 'pt'))
+    .slice(0, 5);
+  const topDepartmentCount = Math.max(1, ...topDepartments.map(([, count]) => count));
+  const currentMonth = employeeDashboardToday.slice(0, 7).split('-').map(Number);
+  const hiringTrend = Array.from({ length: 6 }, (_, index) => {
+    const monthDate = new Date(Date.UTC(currentMonth[0], currentMonth[1] - 1 - (5 - index), 1));
+    const monthKey = monthDate.toISOString().slice(0, 7);
+    return {
+      month: new Intl.DateTimeFormat('pt-MZ', { month: 'short', year: '2-digit', timeZone: 'UTC' })
+        .format(monthDate)
+        .replace('.', ''),
+      count: employees.filter((employee) => String(employee.hire_date).slice(0, 7) === monthKey).length,
+    };
+  });
+  const maxMonthlyHires = Math.max(1, ...hiringTrend.map((month) => month.count));
+  const genderCounts = [
+    { label: 'Mulheres', count: activeEmployees.filter((employee) => employee.gender === 'F').length, color: 'bg-fuchsia-500' },
+    { label: 'Homens', count: activeEmployees.filter((employee) => employee.gender === 'M').length, color: 'bg-sky-500' },
+    { label: 'Outro / não informado', count: activeEmployees.filter((employee) => employee.gender !== 'F' && employee.gender !== 'M').length, color: 'bg-slate-400' },
+  ];
 
   return (
     <div className="space-y-6">
@@ -1259,33 +1305,112 @@ export function PeopleView({
             <div className="space-y-6">
               <SectionHeader
                 title="Colaboradores"
-                subtitle="Base única usada por assiduidade e salários. Documentos e contas bancárias protegidos."
+                subtitle="Resumo da equipa, admissões e prontidão para processamento salarial."
+                action={perms?.can_create && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingEmployeeId(null);
+                      setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
+                      setEmployeeFieldErrors({});
+                      setEmployeeFormOpen(true);
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-brand-700 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-800"
+                  >
+                    <Plus className="h-4 w-4" /> Registar colaborador
+                  </button>
+                )}
               />
 
-              {quota && (
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="bg-white border border-slate-200 rounded-xl p-4">
-                    <p className="text-xs text-slate-500">Activos</p>
-                    <p className="mt-1 font-mono tabular-nums text-2xl font-semibold text-slate-900">{quota.totalEmployees}</p>
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
+                <article className="rounded-xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-medium text-slate-500">Colaboradores activos</p>
+                  <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{activeEmployees.length}</p>
+                  <p className="mt-1 text-xs text-slate-500">{employees.length} registo(s) no total</p>
+                </article>
+                <article className="rounded-xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-medium text-slate-500">Admissões activas · últimos 30 dias</p>
+                  <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{activeHiresLast30Days}</p>
+                  <p className="mt-1 text-xs text-slate-500">Novos colaboradores ainda activos</p>
+                </article>
+                <article className="rounded-xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-medium text-slate-500">Massa salarial base mensal</p>
+                  <p className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{formatMzn(monthlyBasePayroll)}</p>
+                  <p className="mt-1 text-xs text-slate-500">Estimativa; não inclui encargos</p>
+                </article>
+                <article className="rounded-xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-medium text-slate-500">Salário base médio</p>
+                  <p className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{formatMzn(averageBaseSalary)}</p>
+                  <p className="mt-1 text-xs text-slate-500">Entre colaboradores activos</p>
+                </article>
+                <article className={`rounded-xl border p-4 ${paymentDetailsMissing ? 'border-amber-200 bg-amber-50/50' : 'border-slate-200 bg-white'}`}>
+                  <p className="text-xs font-medium text-slate-500">Dados de pagamento em falta</p>
+                  <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{paymentDetailsMissing}</p>
+                  <p className="mt-1 text-xs text-slate-500">Pode afectar o processamento salarial</p>
+                </article>
+                <article className={`rounded-xl border p-4 ${expiringDocs.length ? 'border-amber-200 bg-amber-50/50' : 'border-slate-200 bg-white'}`}>
+                  <p className="text-xs font-medium text-slate-500">Documentos a expirar ou expirados</p>
+                  <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{expiringDocs.length}</p>
+                  <p className="mt-1 text-xs text-slate-500">Verifique autorizações e documentos pessoais</p>
+                </article>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+                <section className="rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="mb-4 flex items-center justify-between">
+                    <div><h3 className="text-sm font-semibold text-slate-900">Distribuição por departamento</h3><p className="text-xs text-slate-500">Colaboradores activos</p></div>
+                    <Users className="h-4 w-4 text-brand-700" />
                   </div>
-                  <div className="bg-white border border-slate-200 rounded-xl p-4">
-                    <p className="text-xs text-slate-500">Estrangeiros</p>
-                    <p className="mt-1 font-mono tabular-nums text-2xl font-semibold text-slate-900">{quota.foreignEmployees}</p>
+                  {topDepartments.length === 0 ? <p className="text-sm text-slate-500">Ainda não há colaboradores activos.</p> : (
+                    <div className="space-y-3">
+                      {topDepartments.map(([name, count]) => (
+                        <div key={name}>
+                          <div className="mb-1 flex justify-between gap-2 text-xs"><span className="truncate text-slate-700">{name}</span><span className="font-semibold tabular-nums text-slate-900">{count}</span></div>
+                          <div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-brand-600" style={{ width: `${(count / topDepartmentCount) * 100}%` }} /></div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {activeEmployees.length > 0 && <p className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-500">{activeEmployees.filter((employee) => !employee.department_id).length} sem departamento atribuído</p>}
+                </section>
+
+                <section className="rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="mb-4 flex items-center justify-between">
+                    <div><h3 className="text-sm font-semibold text-slate-900">Admissões por mês</h3><p className="text-xs text-slate-500">Últimos seis meses registados</p></div>
+                    <CalendarDays className="h-4 w-4 text-brand-700" />
                   </div>
-                  <div className="bg-white border border-slate-200 rounded-xl p-4">
-                    <p className="text-xs text-slate-500">Quota máxima (Dec. 88/2024)</p>
-                    <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
-                      {quota.maxAllowedPercent}% ({quota.maxAllowedCount})
-                    </p>
+                  <div className="flex h-32 items-end justify-around gap-2 border-b border-slate-100 px-1">
+                    {hiringTrend.map((month) => (
+                      <div key={month.month} className="flex h-full flex-1 flex-col items-center justify-end gap-1">
+                        <span className="text-[10px] tabular-nums text-slate-600">{month.count}</span>
+                        <div className="w-full max-w-8 rounded-t bg-brand-500" style={{ height: `${Math.max(4, (month.count / maxMonthlyHires) * 82)}%` }} />
+                        <span className="text-[10px] text-slate-500">{month.month}</span>
+                      </div>
+                    ))}
                   </div>
-                  <div className="bg-white border border-slate-200 rounded-xl p-4">
-                    <p className="text-xs text-slate-500">Situação da quota</p>
-                    <p className={`mt-1 text-sm font-semibold ${quota.withinQuota ? 'text-emerald-700' : 'text-red-700'}`}>
-                      {quota.withinQuota ? 'Dentro da quota' : 'Acima da quota'} · Por confirmar
-                    </p>
+                  <div className="mt-3 flex justify-between text-xs text-slate-500"><span>Inactivos: {inactiveEmployees.length}</span><span>Terminados: {terminatedEmployees.length}</span></div>
+                </section>
+
+                <section className="rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="mb-4 flex items-center justify-between">
+                    <div><h3 className="text-sm font-semibold text-slate-900">Perfil da equipa</h3><p className="text-xs text-slate-500">Composição dos colaboradores activos</p></div>
+                    <Users className="h-4 w-4 text-brand-700" />
                   </div>
-                </div>
-              )}
+                  <div className="space-y-3">
+                    {genderCounts.map((group) => (
+                      <div key={group.label}>
+                        <div className="mb-1 flex justify-between text-xs"><span className="text-slate-700">{group.label}</span><span className="font-semibold tabular-nums">{group.count}</span></div>
+                        <div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${group.color}`} style={{ width: activeEmployees.length ? `${(group.count / activeEmployees.length) * 100}%` : '0%' }} /></div>
+                      </div>
+                    ))}
+                  </div>
+                  {quota && <div className="mt-4 border-t border-slate-100 pt-3">
+                    <div className="flex justify-between text-xs"><span className="text-slate-600">Trabalhadores estrangeiros</span><strong>{quota.foreignEmployees} / {quota.totalEmployees}</strong></div>
+                    <div className="mt-1 flex justify-between text-xs"><span className="text-slate-600">Referência de quota</span><strong>{quota.maxAllowedPercent}% ({quota.maxAllowedCount})</strong></div>
+                    <p className={`mt-2 text-xs font-semibold ${quota.withinQuota ? 'text-emerald-700' : 'text-rose-700'}`}>{quota.withinQuota ? 'Dentro do limite calculado' : 'Acima do limite calculado'} · situação por confirmar</p>
+                  </div>}
+                </section>
+              </div>
 
               {expiringDocs.length > 0 && (
                 <StateBanner
@@ -1382,20 +1507,56 @@ export function PeopleView({
                 </div>
               )}
 
-              {(perms?.can_create || perms?.can_edit) && (
-                <EmployeeFormFields
-                  form={empForm}
-                  onChange={setEmpForm}
-                  lookups={lookups}
-                  errors={employeeFieldErrors}
-                  editing={Boolean(editingEmployeeId)}
-                  onSubmit={handleSaveEmployee}
-                  onCancel={() => {
-                    setEditingEmployeeId(null);
-                    setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
-                    setEmployeeFieldErrors({});
+              {employeeFormOpen && (perms?.can_create || (perms?.can_edit && editingEmployeeId)) && (
+                <div
+                  className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/40 p-2 sm:p-4"
+                  onMouseDown={(event) => {
+                    if (event.target === event.currentTarget) {
+                      setEmployeeFormOpen(false);
+                      setEditingEmployeeId(null);
+                      setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
+                      setEmployeeFieldErrors({});
+                    }
                   }}
-                />
+                >
+                  <section role="dialog" aria-modal="true" aria-labelledby="employee-form-title" className="flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+                    <header className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-4">
+                      <div>
+                        <h3 id="employee-form-title" className="text-base font-semibold text-slate-900">{editingEmployeeId ? 'Editar colaborador' : 'Registar colaborador'}</h3>
+                        <p className="mt-1 text-xs text-slate-500">Preencha os dados necessários e guarde para actualizar a equipa.</p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="Fechar formulário"
+                        onClick={() => {
+                          setEmployeeFormOpen(false);
+                          setEditingEmployeeId(null);
+                          setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
+                          setEmployeeFieldErrors({});
+                        }}
+                        className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+                      >
+                        <X className="h-5 w-5" />
+                      </button>
+                    </header>
+                    <div className="overflow-y-auto p-4 sm:p-5">
+                      <EmployeeFormFields
+                        form={empForm}
+                        onChange={setEmpForm}
+                        lookups={lookups}
+                        errors={employeeFieldErrors}
+                        editing={Boolean(editingEmployeeId)}
+                        onSubmit={handleSaveEmployee}
+                        onCancel={() => {
+                          setEmployeeFormOpen(false);
+                          setEditingEmployeeId(null);
+                          setEmpForm({ ...EMPTY_EMPLOYEE_FORM });
+                          setEmployeeFieldErrors({});
+                        }}
+                      />
+                    </div>
+                  </section>
+                </div>
               )}
 
               {employees.length === 0 ? (
