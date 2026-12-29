@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { calculateEmployeeMonthlyPayroll } from '../shared/mozambiquePayrollEngine.ts';
-import { employeeCreateSchema } from '../shared/hrSchemas.ts';
+import { contractAmendmentSchema, employeeCreateSchema } from '../shared/hrSchemas.ts';
+import { calculateMonthlyCompensation } from '../shared/attendancePayrollCalculations.ts';
+import { attendancePayrollEntrySchema } from '../shared/payrollSchemas.ts';
 
 test('Fase 3 — perfil completo de colaborador valida pagamento móvel e contactos', () => {
   const base = {
@@ -87,6 +89,79 @@ test('Fase 3 — Proporcional de admissão a meio do mês e faltas injustificada
   );
   assert.equal(abs.absenceDeduction, 3000);
   assert.equal(abs.grossTotal, 27000);
+});
+
+test('Fase 3 — alteração salarial a meio do mês é rateada e usada nos descontos por data', () => {
+  const compensation = calculateMonthlyCompensation({
+    periodMonth: '2026-04',
+    hireDate: '2024-01-10',
+    initialSalary: 30000,
+    salaryChanges: [{ effectiveDate: '2026-04-16', monthlySalary: 60000 }],
+    unjustifiedAbsenceDates: ['2026-04-15', '2026-04-16'],
+    overtime50: [
+      { date: '2026-04-15', hours: 1 },
+      { date: '2026-04-16', hours: 1 },
+    ],
+    overtime100: [],
+    nightHours: [],
+  });
+
+  assert.equal(compensation.currentBaseSalary, 60000);
+  assert.equal(compensation.proratedBase, 45000);
+  assert.equal(compensation.absenceDeduction, 3000);
+  assert.equal(compensation.overtime50Amount, 649.04);
+});
+
+test('Fase 3 — sem alteração salarial mantém a base mensal integral', () => {
+  const compensation = calculateMonthlyCompensation({
+    periodMonth: '2026-02',
+    hireDate: '2024-01-10',
+    initialSalary: 45000,
+    salaryChanges: [],
+    unjustifiedAbsenceDates: [],
+    overtime50: [],
+    overtime100: [],
+    nightHours: [],
+  });
+
+  assert.equal(compensation.currentBaseSalary, 45000);
+  assert.equal(compensation.proratedBase, 45000);
+});
+
+test('Fase 3 — alterações salariais e rubricas entram pela Assiduidade', () => {
+  assert.equal(attendancePayrollEntrySchema.parse({
+    employee_id: '00000000-0000-4000-8000-000000000001',
+    work_date: '2026-04-16',
+    entry_type: 'base_salary',
+    amount: 60000,
+    notes: 'Promoção aprovada',
+  }).entry_type, 'base_salary');
+
+  assert.throws(() => attendancePayrollEntrySchema.parse({
+    employee_id: '00000000-0000-4000-8000-000000000001',
+    work_date: '2026-04-16',
+    entry_type: 'rubric',
+    amount: 1200,
+    notes: 'Prémio mensal',
+  }), /Seleccione uma rubrica salarial/);
+
+  assert.throws(() => contractAmendmentSchema.parse({
+    amendment_type: 'ajuste_salarial',
+    effective_date: '2026-04-16',
+    new_base_salary: 60000,
+    summary: 'Promoção aprovada',
+  }), /Invalid option|alterações salariais/);
+});
+
+test('Fase 3 — migração liga os lançamentos à folha e protege períodos fechados', () => {
+  const migration = fs.readFileSync(path.resolve('migrations/015_attendance_payroll_entries.sql'), 'utf8');
+  const hrRoutes = fs.readFileSync(path.resolve('server/routes/hr.ts'), 'utf8');
+  const payrollRoutes = fs.readFileSync(path.resolve('server/routes/payroll.ts'), 'utf8');
+  assert.match(migration, /FORCE ROW LEVEL SECURITY/);
+  assert.match(migration, /trg_overtime_closed_guard/);
+  assert.match(migration, /trg_prevent_employee_salary_profile_update/);
+  assert.match(hrRoutes, /calculatePayrollRunInTransaction/);
+  assert.match(payrollRoutes, /As folhas regulares são criadas automaticamente ao fechar a Assiduidade/);
 });
 
 test('Fase 3 — Horas extra (+50%/+100%) e trabalho nocturno (+25%)', () => {

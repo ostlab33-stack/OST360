@@ -47,6 +47,9 @@ export const ATTENDANCE_STATUSES = [
   'licenca',
   'feriado',
   'folga',
+  'incompleto',
+  'trabalho_externo',
+  'descanso_semanal',
 ] as const;
 export type AttendanceStatus = (typeof ATTENDANCE_STATUSES)[number];
 
@@ -59,6 +62,9 @@ export const ATTENDANCE_STATUS_LABELS: Record<AttendanceStatus, string> = {
   licenca: 'Licença',
   feriado: 'Feriado',
   folga: 'Folga',
+  incompleto: 'Incompleto',
+  trabalho_externo: 'Trabalho externo',
+  descanso_semanal: 'Descanso semanal',
 };
 
 export const LEAVE_TYPES = [
@@ -297,11 +303,19 @@ export const contractCreateSchema = z.object({
 });
 
 export const contractAmendmentSchema = z.object({
-  amendment_type: z.enum(['renovacao', 'adenda', 'ajuste_salarial', 'alteracao_cargo']),
+  amendment_type: z.enum(['renovacao', 'adenda', 'alteracao_cargo']),
   effective_date: dateIso,
   new_end_date: dateIso.optional().nullable().or(z.literal('')),
   new_base_salary: z.number().min(0).max(100_000_000).optional().nullable(),
   summary: z.string().trim().min(3, 'Descreva a alteração.').max(500),
+}).superRefine((value, context) => {
+  if ('new_base_salary' in value && value.new_base_salary !== undefined && value.new_base_salary !== null) {
+    context.addIssue({
+      code: 'custom',
+      path: ['new_base_salary'],
+      message: 'Registe as alterações salariais através da Assiduidade.',
+    });
+  }
 });
 
 export const employeeDocumentSchema = z.object({

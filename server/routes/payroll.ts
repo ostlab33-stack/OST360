@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import {
   createPayrollRunSchema,
-  payrollAdjustmentSchema,
   payrollItemSchema,
 } from '../../shared/payrollSchemas.ts';
 import { calculateEmployeeMonthlyPayroll } from '../../shared/mozambiquePayrollEngine.ts';
@@ -16,6 +15,8 @@ import { decryptSensitive } from '../crypto.ts';
 import { postAutoJournalEntry, recordAutoTreasuryMovement } from '../erpAutomation.ts';
 import { withTenantTransaction } from '../db.ts';
 import type { LegalIrpsBracket } from '../../shared/types.ts';
+import type { PoolClient } from 'pg';
+import { calculateMonthlyCompensation } from '../../shared/attendancePayrollCalculations.ts';
 
 const router = Router();
 
@@ -48,11 +49,19 @@ function getMonthEndIso(periodMonth: string): string {
 
 function ensureNonEmployeeManager(req: AuthenticatedRequest, res: import('express').Response): boolean {
   if (req.tenant?.role === 'colaborador') {
-    res.status(403).json({ error: 'Acesso restrito. Utilize o Portal do Colaborador para ver os seus recibos.' });
+    res.status(403).json({ error: 'O acesso de colaboradores ao módulo de Salários está temporariamente suspenso.' });
     return false;
   }
   return true;
 }
+
+type PayrollTenantContext = {
+  companyId: string;
+  membershipId: string;
+  email: string;
+};
+
+type PayrollAuditContext = Pick<AuthenticatedRequest, 'ipPrefix' | 'requestId'>;
 
 // =========================================================================
 // RUBRICAS SALARIAIS (payroll_items)
@@ -192,6 +201,9 @@ router.post('/payroll/runs', requireTenant, requirePermission('salarios', 'can_c
   const t = req.tenant!;
   const d = parsed.data;
 
+  if (d.run_type !== 'rectification') {
+    return res.status(400).json({ error: 'As folhas regulares são criadas automaticamente ao fechar a Assiduidade.' });
+  }
   if (d.run_type === 'rectification' && !d.rectifies_run_id) {
     return res.status(400).json({ error: 'Para criar uma folha de rectificação, indique a folha fechada original.' });
   }
@@ -273,8 +285,16 @@ router.get('/payroll/runs/:id', requireTenant, requirePermission('salarios', 'ca
          JOIN employees e ON e.id = a.employee_id
          JOIN payroll_items i ON i.id = a.payroll_item_id
          WHERE a.run_id = $1
+         UNION ALL
+         SELECT a.id, a.employee_id, e.full_name AS employee_name, e.employee_code,
+                a.payroll_item_id, i.code AS item_code, i.name AS item_name, i.kind,
+                i.subject_to_irps, i.subject_to_inss, a.amount, a.notes, a.created_at
+         FROM attendance_payroll_entries a
+         JOIN employees e ON e.id = a.employee_id
+         JOIN payroll_items i ON i.id = a.payroll_item_id
+         WHERE a.entry_type = 'rubric' AND to_char(a.work_date, 'YYYY-MM') = $2
          ORDER BY a.created_at DESC`,
-        [id]
+        [id, run.period_month]
       ),
       client.query(`SELECT * FROM attendance_closures WHERE period_month = $1`, [run.period_month]),
       client.query(
@@ -299,101 +319,23 @@ router.get('/payroll/runs/:id', requireTenant, requirePermission('salarios', 'ca
 });
 
 router.post('/payroll/runs/:id/adjustments', requireTenant, requirePermission('salarios', 'can_edit'), async (req: AuthenticatedRequest, res) => {
-  const id = req.params.id;
-  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
-  const parsed = payrollAdjustmentSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Lançamento inválido.' });
-  }
-  const t = req.tenant!;
-  const d = parsed.data;
-
-  try {
-    const created = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-      const runRes = await client.query(`SELECT id, status FROM payroll_runs WHERE id = $1 FOR UPDATE`, [id]);
-      const run = runRes.rows[0];
-      if (!run) throw new Error('Folha não encontrada.');
-      if (['approved', 'closed', 'paid'].includes(run.status)) {
-        throw new Error('Não é possível alterar lançamentos numa folha aprovada, fechada ou paga.');
-      }
-
-      const r = await client.query(
-        `INSERT INTO payroll_adjustments (company_id, run_id, employee_id, payroll_item_id, amount, notes)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-        [t.companyId, id, d.employee_id, d.payroll_item_id, d.amount, d.notes ?? null]
-      );
-
-      await writeAuditLog(client, {
-        companyId: t.companyId,
-        actorMembershipId: t.membershipId,
-        actorEmail: t.email,
-        action: 'payroll_adjustment.create',
-        entityType: 'payroll_adjustments',
-        entityId: r.rows[0].id,
-        after: r.rows[0],
-        ipPrefix: req.ipPrefix,
-        requestId: req.requestId,
-      });
-
-      return r.rows[0];
-    });
-    return res.status(201).json(created);
-  } catch (err) {
-    return res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao registar lançamento.' });
-  }
+  return res.status(410).json({ error: 'Registe abonos e descontos variáveis através da Assiduidade.' });
 });
 
 router.delete('/payroll/runs/:id/adjustments/:adjId', requireTenant, requirePermission('salarios', 'can_edit'), async (req: AuthenticatedRequest, res) => {
-  const { id, adjId } = req.params;
-  if (!isUuid(id) || !isUuid(adjId)) return res.status(400).json({ error: 'Identificador inválido.' });
-  const t = req.tenant!;
-
-  try {
-    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-      const runRes = await client.query(`SELECT id, status FROM payroll_runs WHERE id = $1 FOR UPDATE`, [id]);
-      const run = runRes.rows[0];
-      if (!run) return { status: 404, error: 'Folha não encontrada.' };
-      if (['approved', 'closed', 'paid'].includes(run.status)) {
-        return { status: 400, error: 'Não é possível remover lançamentos numa folha aprovada, fechada ou paga.' };
-      }
-
-      const del = await client.query(
-        `DELETE FROM payroll_adjustments WHERE id = $1 AND run_id = $2 RETURNING *`,
-        [adjId, id]
-      );
-      if (!del.rowCount) return { status: 404, error: 'Lançamento não encontrado.' };
-
-      await writeAuditLog(client, {
-        companyId: t.companyId,
-        actorMembershipId: t.membershipId,
-        actorEmail: t.email,
-        action: 'payroll_adjustment.delete',
-        entityType: 'payroll_adjustments',
-        entityId: adjId,
-        before: del.rows[0],
-        ipPrefix: req.ipPrefix,
-        requestId: req.requestId,
-      });
-      return { status: 200, ok: true };
-    });
-    if (out.status !== 200) return res.status(out.status).json({ error: out.error });
-    return res.json({ ok: true });
-  } catch (err) {
-    return res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao remover lançamento.' });
-  }
+  return res.status(410).json({ error: 'Os lançamentos variáveis são geridos através da Assiduidade.' });
 });
 
 // =========================================================================
 // CALCULO E FLUXO DE ESTADOS (calcular -> revisao -> aprovar -> fechar -> pagar)
 // =========================================================================
 
-router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('salarios', 'can_edit'), async (req: AuthenticatedRequest, res) => {
-  const id = req.params.id;
-  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
-  const t = req.tenant!;
-
-  try {
-    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+export async function calculatePayrollRunInTransaction(
+  client: PoolClient,
+  id: string,
+  t: PayrollTenantContext,
+  audit: PayrollAuditContext
+) {
       const runRes = await client.query(`SELECT * FROM payroll_runs WHERE id = $1 FOR UPDATE`, [id]);
       const run = runRes.rows[0];
       if (!run) return { status: 404, error: 'Folha não encontrada.' };
@@ -472,16 +414,28 @@ router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('sal
         if (mwRes.rowCount) minWageAmount = Number(mwRes.rows[0].monthly_amount);
       }
 
-      // 4. Fecho de assiduidade (opcional, mas registado para rastreabilidade)
+      // 4. O processamento só é permitido sobre um período de assiduidade fechado.
       const closureRes = await client.query(`SELECT id FROM attendance_closures WHERE period_month = $1`, [periodMonth]);
       const attendanceClosureId: string | null = closureRes.rows[0]?.id ?? null;
+      if (!attendanceClosureId) {
+        return { status: 400, error: 'Feche a assiduidade do período antes de processar salários.' };
+      }
 
-      // 5. Colaboradores activos, assiduidade, horas extra, ajustes e mes anterior
-      const [empsRes, attRes, otRes, adjRes, prevLinesRes] = await Promise.all([
+      // 5. Colaboradores activos, assiduidade, horas extra, rubricas e histórico salarial.
+      const [empsRes, attRes, otRes, adjRes, salaryChangesRes, prevLinesRes] = await Promise.all([
         client.query(
           `SELECT e.id, e.employee_code, e.full_name, d.name AS department_name,
                   e.nuit, e.inss_number, e.bank_name, e.bank_account_last4,
-                  e.dependents_count, e.hire_date, e.base_salary
+                  e.dependents_count, e.hire_date,
+                  COALESCE((
+                    SELECT h.previous_salary
+                    FROM employee_history h
+                    WHERE h.employee_id = e.id
+                      AND h.change_type = 'ajuste_salarial'
+                      AND h.previous_salary IS NOT NULL
+                    ORDER BY h.effective_date ASC, h.created_at ASC
+                    LIMIT 1
+                  ), e.base_salary) AS initial_base_salary
            FROM employees e
            LEFT JOIN departments d ON d.id = e.department_id
            WHERE e.status = 'active'
@@ -490,27 +444,52 @@ router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('sal
         client.query(
           `SELECT employee_id,
                   count(*) FILTER (WHERE status = 'falta_injustificada')::numeric(6,2) AS unjustified_absences,
-                  COALESCE(SUM(night_hours), 0)::numeric(6,2) AS night_hours
+                  COALESCE(SUM(night_hours), 0)::numeric(6,2) AS night_hours,
+                  COALESCE(
+                    array_agg(work_date::text) FILTER (WHERE status = 'falta_injustificada'),
+                    ARRAY[]::text[]
+                  ) AS absence_dates,
+                  COALESCE(
+                    json_agg(json_build_object('date', work_date::text, 'hours', night_hours))
+                      FILTER (WHERE night_hours > 0),
+                    '[]'::json
+                  ) AS night_hours_by_day
            FROM attendance_records
            WHERE to_char(work_date, 'YYYY-MM') = $1
            GROUP BY employee_id`,
           [periodMonth]
         ),
         client.query(
-          `SELECT employee_id,
+          `SELECT employee_id, work_date::text AS work_date,
                   COALESCE(SUM(hours) FILTER (WHERE category = 'normal_50'), 0)::numeric(6,2) AS ot50,
                   COALESCE(SUM(hours) FILTER (WHERE category IN ('apos_20h_100', 'excepcional_100')), 0)::numeric(6,2) AS ot100
            FROM overtime_requests
            WHERE to_char(work_date, 'YYYY-MM') = $1 AND status = 'approved'
-           GROUP BY employee_id`,
+           GROUP BY employee_id, work_date`,
           [periodMonth]
         ),
         client.query(
-          `SELECT a.employee_id, a.amount, a.notes, i.name, i.kind, i.subject_to_irps, i.subject_to_inss, i.is_regular
+          `SELECT h.employee_id, h.effective_date::text AS effective_date, h.new_salary AS amount
+           FROM employee_history h
+           WHERE h.change_type = 'ajuste_salarial'
+             AND h.new_salary IS NOT NULL
+             AND h.effective_date <= $1::date
+           ORDER BY h.employee_id ASC, h.effective_date ASC, h.created_at ASC`,
+          [monthEndIso]
+        ),
+        client.query(
+          `SELECT e.employee_id, e.amount, e.notes, i.name, i.kind,
+                  i.subject_to_irps, i.subject_to_inss, i.is_regular
+           FROM attendance_payroll_entries e
+           JOIN payroll_items i ON i.id = e.payroll_item_id
+           WHERE e.entry_type = 'rubric' AND to_char(e.work_date, 'YYYY-MM') = $1
+           UNION ALL
+           SELECT a.employee_id, a.amount, a.notes, i.name, i.kind,
+                  i.subject_to_irps, i.subject_to_inss, i.is_regular
            FROM payroll_adjustments a
            JOIN payroll_items i ON i.id = a.payroll_item_id
-           WHERE a.run_id = $1`,
-          [id]
+           WHERE a.run_id = $2`,
+          [periodMonth, id]
         ),
         client.query(
           `SELECT l.employee_id, l.net_total
@@ -530,7 +509,18 @@ router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('sal
       }
 
       const attMap = new Map(attRes.rows.map((r) => [r.employee_id as string, r]));
-      const otMap = new Map(otRes.rows.map((r) => [r.employee_id as string, r]));
+      const otByEmp = new Map<string, typeof otRes.rows>();
+      for (const row of otRes.rows) {
+        const rows = otByEmp.get(row.employee_id) ?? [];
+        rows.push(row);
+        otByEmp.set(row.employee_id, rows);
+      }
+      const salaryChangesByEmp = new Map<string, typeof salaryChangesRes.rows>();
+      for (const row of salaryChangesRes.rows) {
+        const rows = salaryChangesByEmp.get(row.employee_id) ?? [];
+        rows.push(row);
+        salaryChangesByEmp.set(row.employee_id, rows);
+      }
       const prevNetMap = new Map<string, number>();
       for (const r of prevLinesRes.rows) {
         if (!prevNetMap.has(r.employee_id)) prevNetMap.set(r.employee_id, Number(r.net_total));
@@ -554,7 +544,31 @@ router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('sal
 
       for (const emp of empsRes.rows) {
         const att = attMap.get(emp.id);
-        const ot = otMap.get(emp.id);
+        const overtimeRows = otByEmp.get(emp.id) ?? [];
+        const salaryChanges = (salaryChangesByEmp.get(emp.id) ?? []).map((change) => ({
+          effectiveDate: String(change.effective_date).slice(0, 10),
+          monthlySalary: Number(change.amount),
+        }));
+        const nightHoursByDay = Array.isArray(att?.night_hours_by_day) ? att.night_hours_by_day : [];
+        const compensation = calculateMonthlyCompensation({
+          periodMonth,
+          hireDate: String(emp.hire_date).slice(0, 10),
+          initialSalary: Number(emp.initial_base_salary),
+          salaryChanges,
+          unjustifiedAbsenceDates: Array.isArray(att?.absence_dates)
+            ? att.absence_dates.map((date: string | Date) => String(date).slice(0, 10))
+            : [],
+          overtime50: overtimeRows
+            .filter((row) => Number(row.ot50) > 0)
+            .map((row) => ({ date: String(row.work_date).slice(0, 10), hours: Number(row.ot50) })),
+          overtime100: overtimeRows
+            .filter((row) => Number(row.ot100) > 0)
+            .map((row) => ({ date: String(row.work_date).slice(0, 10), hours: Number(row.ot100) })),
+          nightHours: nightHoursByDay.map((entry: { date: string; hours: number }) => ({
+            date: String(entry.date).slice(0, 10),
+            hours: Number(entry.hours),
+          })),
+        });
         const empsAdj = adjByEmp.get(emp.id) ?? [];
         const prevNet = prevNetMap.has(emp.id) ? prevNetMap.get(emp.id)! : null;
 
@@ -563,12 +577,17 @@ router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('sal
           employeeName: emp.full_name,
           hireDateIso: String(emp.hire_date).slice(0, 10),
           periodMonth,
-          baseSalary: Number(emp.base_salary),
+          baseSalary: compensation.currentBaseSalary,
           dependentsCount: Number(emp.dependents_count ?? 0),
           unjustifiedAbsencesDays: Number(att?.unjustified_absences ?? 0),
-          overtime50Hours: Number(ot?.ot50 ?? 0),
-          overtime100Hours: Number(ot?.ot100 ?? 0),
+          overtime50Hours: overtimeRows.reduce((total, row) => total + Number(row.ot50 ?? 0), 0),
+          overtime100Hours: overtimeRows.reduce((total, row) => total + Number(row.ot100 ?? 0), 0),
           nightHours: Number(att?.night_hours ?? 0),
+          proratedBaseOverride: compensation.proratedBase,
+          absenceDeductionOverride: compensation.absenceDeduction,
+          overtime50AmountOverride: compensation.overtime50Amount,
+          overtime100AmountOverride: compensation.overtime100Amount,
+          nightShiftAmountOverride: compensation.nightShiftAmount,
           extras: empsAdj.map((a) => ({
             label: a.notes ? `${a.name} (${a.notes})` : a.name,
             kind: a.kind,
@@ -613,11 +632,11 @@ router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('sal
             emp.bank_name ?? null,
             emp.bank_account_last4 ?? null,
             Number(emp.dependents_count ?? 0),
-            Number(emp.base_salary),
+            compensation.currentBaseSalary,
             calc.workedDays,
             Number(att?.unjustified_absences ?? 0),
-            Number(ot?.ot50 ?? 0),
-            Number(ot?.ot100 ?? 0),
+            overtimeRows.reduce((total, row) => total + Number(row.ot50 ?? 0), 0),
+            overtimeRows.reduce((total, row) => total + Number(row.ot100 ?? 0), 0),
             Number(att?.night_hours ?? 0),
             calc.grossTotal,
             calc.irpsTaxableBase,
@@ -679,13 +698,22 @@ router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('sal
         entityType: 'payroll_runs',
         entityId: id,
         after: updRes.rows[0],
-        ipPrefix: req.ipPrefix,
-        requestId: req.requestId,
+        ipPrefix: audit.ipPrefix,
+        requestId: audit.requestId,
       });
 
       return { status: 200, run: updRes.rows[0] };
-    });
+}
 
+router.post('/payroll/runs/:id/calculate', requireTenant, requirePermission('salarios', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const t = req.tenant!;
+
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, (client) =>
+      calculatePayrollRunInTransaction(client, id, t, req)
+    );
     if (out.status !== 200) return res.status(out.status).json({ error: out.error });
     return res.json(out.run);
   } catch (err) {
@@ -1047,37 +1075,13 @@ router.get('/payroll/runs/:id/export/:type', requireTenant, requirePermission('s
 // =========================================================================
 
 router.get('/payroll/my-payslips', requireTenant, async (req: AuthenticatedRequest, res) => {
-  const t = req.tenant!;
-  const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    const empRes = await client.query(
-      `SELECT id, employee_code, full_name, nuit, inss_number, department_id
-       FROM employees WHERE membership_id = $1 LIMIT 1`,
-      [t.membershipId]
-    );
-    const emp = empRes.rows[0] ?? null;
-    if (!emp) {
-      return { linkedEmployee: null, payslips: [], emailDeliveryStatus: 'Não integrado' };
-    }
-
-    const linesRes = await client.query(
-      `SELECT l.*, r.period_month, r.run_type, r.status AS run_status, r.closed_at, r.paid_at
-       FROM payroll_lines l
-       JOIN payroll_runs r ON r.id = l.run_id
-       WHERE l.employee_id = $1 AND r.status IN ('closed', 'paid')
-       ORDER BY r.period_month DESC, r.created_at DESC`,
-      [emp.id]
-    );
-
-    return {
-      linkedEmployee: emp,
-      payslips: linesRes.rows,
-      emailDeliveryStatus: 'Não integrado',
-    };
-  });
-  return res.json(data);
+  return res.status(403).json({ error: 'O portal de recibos está temporariamente indisponível.' });
 });
 
 router.get('/payroll/lines/:lineId', requireTenant, async (req: AuthenticatedRequest, res) => {
+  if (req.tenant?.role === 'colaborador') {
+    return res.status(403).json({ error: 'O acesso de colaboradores ao módulo de Salários está temporariamente suspenso.' });
+  }
   const lineId = req.params.lineId;
   if (!isUuid(lineId)) return res.status(400).json({ error: 'Identificador inválido.' });
   const t = req.tenant!;
@@ -1097,12 +1101,7 @@ router.get('/payroll/lines/:lineId', requireTenant, async (req: AuthenticatedReq
     const line = r.rows[0];
     if (!line) return { status: 404, error: 'Recibo não encontrado.' };
 
-    // Seguranca estrita: colaborador so acede ao proprio recibo fechado/pago
-    if (t.role === 'colaborador') {
-      if (line.employee_membership_id !== t.membershipId || !['closed', 'paid'].includes(line.run_status)) {
-        return { status: 403, error: 'Sem permissão para aceder a este recibo.' };
-      }
-    } else if (!t.permissions.salarios.can_view) {
+    if (!t.permissions.salarios.can_view) {
       return { status: 403, error: 'Sem permissão para visualizar recibos salariais.' };
     }
 
@@ -1114,6 +1113,9 @@ router.get('/payroll/lines/:lineId', requireTenant, async (req: AuthenticatedReq
 });
 
 router.get('/payroll/annual-statement/:employeeId', requireTenant, async (req: AuthenticatedRequest, res) => {
+  if (req.tenant?.role === 'colaborador') {
+    return res.status(403).json({ error: 'O acesso de colaboradores ao módulo de Salários está temporariamente suspenso.' });
+  }
   const employeeId = req.params.employeeId;
   const yearParam = String(req.query.year ?? new Date().getFullYear());
   if (!isUuid(employeeId) || !/^\d{4}$/.test(yearParam)) {
@@ -1135,11 +1137,7 @@ router.get('/payroll/annual-statement/:employeeId', requireTenant, async (req: A
     const emp = empRes.rows[0];
     if (!emp) return { status: 404, error: 'Colaborador não encontrado.' };
 
-    if (t.role === 'colaborador') {
-      if (emp.membership_id !== t.membershipId) {
-        return { status: 403, error: 'Sem permissão para aceder à declaração de outro colaborador.' };
-      }
-    } else if (!t.permissions.salarios.can_view) {
+    if (!t.permissions.salarios.can_view) {
       return { status: 403, error: 'Sem permissão para emitir declarações anuais.' };
     }
 

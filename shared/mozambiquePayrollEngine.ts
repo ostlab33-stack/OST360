@@ -25,6 +25,11 @@ export interface EmployeePayrollInput {
   overtime50Hours: number;
   overtime100Hours: number;
   nightHours: number;
+  proratedBaseOverride?: number;
+  absenceDeductionOverride?: number;
+  overtime50AmountOverride?: number;
+  overtime100AmountOverride?: number;
+  nightShiftAmountOverride?: number;
   extras: PayrollExtraComponent[];
   // Referencia para alertas
   minWageAmount: number | null;
@@ -92,20 +97,25 @@ export function calculateEmployeeMonthlyPayroll(
     workedDays = 0;
   }
 
-  const proratedBase =
+  const proratedBase = input.proratedBaseOverride ?? (
     workedDays === standardDays
       ? round2(input.baseSalary)
-      : round2((input.baseSalary / standardDays) * workedDays);
+      : round2((input.baseSalary / standardDays) * workedDays)
+  );
 
   // Valor hora referencia (48h/semana ~ 208h/mes; por confirmar em regulamento)
   const monthlyReferenceHours = 208;
   const hourlyRate = input.baseSalary / monthlyReferenceHours;
 
   const dailyRate = input.baseSalary / standardDays;
-  const absenceDeduction = round2(Math.max(0, input.unjustifiedAbsencesDays) * dailyRate);
-  const overtime50Amount = round2(Math.max(0, input.overtime50Hours) * hourlyRate * 1.5);
-  const overtime100Amount = round2(Math.max(0, input.overtime100Hours) * hourlyRate * 2.0);
-  const nightShiftAmount = round2(Math.max(0, input.nightHours) * hourlyRate * 0.25);
+  const absenceDeduction = input.absenceDeductionOverride ??
+    round2(Math.max(0, input.unjustifiedAbsencesDays) * dailyRate);
+  const overtime50Amount = input.overtime50AmountOverride ??
+    round2(Math.max(0, input.overtime50Hours) * hourlyRate * 1.5);
+  const overtime100Amount = input.overtime100AmountOverride ??
+    round2(Math.max(0, input.overtime100Hours) * hourlyRate * 2.0);
+  const nightShiftAmount = input.nightShiftAmountOverride ??
+    round2(Math.max(0, input.nightHours) * hourlyRate * 0.25);
 
   let extraEarnings = 0;
   let extraIrpsTaxable = 0;

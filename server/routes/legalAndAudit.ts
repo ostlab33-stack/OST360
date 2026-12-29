@@ -200,7 +200,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
           title: `${cReview} folha(s) de salários em revisão a aguardar aprovação`,
           detail: 'Valide alertas, totais de IRPS (dia 20) e INSS (dia 10) antes de aprovar.',
           severity: 'action',
-          targetSection: 'salarios:folhas',
+          targetSection: 'salarios:processamento',
         });
       }
       if (cApproved > 0) {
@@ -209,7 +209,7 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
           title: `${cApproved} folha(s) aprovada(s) pronta(s) para fecho imutável`,
           detail: 'Após o fecho, os recibos ficam disponíveis no Portal do Colaborador.',
           severity: 'warning',
-          targetSection: 'salarios:folhas',
+          targetSection: 'salarios:processamento',
         });
       }
       const todayDay = new Date().getDate();

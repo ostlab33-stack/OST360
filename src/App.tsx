@@ -110,12 +110,12 @@ const HELP_BY_MODULE: Record<string, Array<{ q: string; a: string }>> = {
   ],
   pessoas: [
     { q: 'Quem pode ver processos disciplinares e cessações?', a: 'Acesso restrito exclusivamente a Admin e RH, com auditoria completa e validação dos limites da Lei 13/2023.' },
-    { q: 'Como funciona o portal do colaborador?', a: 'Cada colaborador acede apenas aos seus dados, recibos, férias, faltas e pode pedir actualização de dados sujeita a aprovação de RH/Admin.' },
+    { q: 'Como funciona o portal do colaborador?', a: 'O acesso dos colaboradores aos recibos e à declaração anual está temporariamente suspenso. Os restantes pedidos de RH continuam sujeitos a aprovação.' },
   ],
   salarios: [
     { q: 'Posso editar uma folha depois de fechada?', a: 'Não. As folhas fechadas ou pagas ficam protegidas. Para correcções, crie uma folha de rectificação ligada à folha original.' },
     { q: 'Quando devem ser entregues IRPS e INSS?', a: 'O INSS (3% trabalhador + 4% empresa) entrega-se até ao dia 10 do mês seguinte. O IRPS retido na fonte entrega-se até ao dia 20 do mês seguinte.' },
-    { q: 'O que vê um colaborador no portal?', a: 'Apenas os seus próprios recibos fechados ou pagos e a sua declaração anual de rendimentos.' },
+    { q: 'Um colaborador pode consultar recibos?', a: 'Não neste momento. O portal de recibos está temporariamente suspenso.' },
   ],
   pos: [
     { q: 'Como usar leitor de código de barras?', a: 'Coloque o cursor no campo de pesquisa no Balcão de venda e passe o código de barras. Ao premir Enter o artigo entra automaticamente no carrinho.' },
@@ -161,7 +161,7 @@ export default function App() {
   const [activeModule, setActiveModule] = useState<ModuleKey>('inicio');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('empresa');
   const [peopleTab, setPeopleTab] = useState<PeopleTab>('colaboradores');
-  const [payrollTab, setPayrollTab] = useState<PayrollTab>('folhas');
+  const [payrollTab, setPayrollTab] = useState<PayrollTab>('processamento');
   const [salesTab, setSalesTab] = useState<SalesTab>('documentos');
   const [purchasesTab, setPurchasesTab] = useState<PurchasesTab>('documentos');
   const [treasuryTab, setTreasuryTab] = useState<TreasuryTab>('saldos');

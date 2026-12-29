@@ -482,8 +482,9 @@ function EmployeeFormFields({
       <section className="space-y-3">
         <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Remuneração / Pagamento</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <FormField label="Salário base (MT)" error={errors.base_salary}>
-            <input required={!editing} type="number" min="0" step="0.01" value={form.base_salary} onChange={(e) => set('base_salary', e.target.value)} className={`${inputClass} font-mono`} />
+          <FormField label={editing ? 'Salário base de admissão (MT)' : 'Salário base inicial (MT)'} error={errors.base_salary}>
+            <input required={!editing} disabled={editing} type="number" min="0" step="0.01" value={form.base_salary} onChange={(e) => set('base_salary', e.target.value)} className={`${inputClass} font-mono disabled:bg-slate-100 disabled:text-slate-500`} />
+            {editing && <p className="mt-1 text-[11px] text-slate-500">Alterações salariais são registadas em Pessoas → Assiduidade.</p>}
           </FormField>
           <FormField label="Método de pagamento">
             <select value={form.payment_method} onChange={(e) => set('payment_method', e.target.value as PaymentMethod)} className={inputClass}>
@@ -665,10 +666,9 @@ export function PeopleView({
   });
   const [amendContractId, setAmendContractId] = useState<string | null>(null);
   const [amendForm, setAmendForm] = useState({
-    amendment_type: 'renovacao' as 'renovacao' | 'adenda' | 'ajuste_salarial' | 'alteracao_cargo',
+    amendment_type: 'renovacao' as 'renovacao' | 'adenda' | 'alteracao_cargo',
     effective_date: maputoToday(),
     new_end_date: '',
-    new_base_salary: '',
     summary: '',
   });
 
@@ -677,6 +677,31 @@ export function PeopleView({
   const [attendanceClosed, setAttendanceClosed] = useState<{ closed_at: string; total_records: number; total_absences: number } | null>(null);
   const [attendanceRows, setAttendanceRows] = useState<Array<{ id: string; employee_name: string; work_date: string; status: AttendanceStatus; check_in: string | null; check_out: string | null; worked_hours: string; correction_reason: string | null }>>([]);
   const [overtimeRows, setOvertimeRows] = useState<Array<{ id: string; employee_name: string; work_date: string; hours: string; category: string; status: string; limit_warning: string | null }>>([]);
+  const [attendancePayrollEntries, setAttendancePayrollEntries] = useState<Array<{
+    id: string;
+    employee_id: string;
+    employee_name: string;
+    employee_code: string;
+    work_date: string;
+    entry_type: 'base_salary' | 'rubric';
+    payroll_item_id: string | null;
+    item_name: string | null;
+    kind: 'earning' | 'deduction' | null;
+    amount: string;
+    notes: string | null;
+  }>>([]);
+  const [attendancePayrollItems, setAttendancePayrollItems] = useState<Array<{ id: string; name: string; kind: 'earning' | 'deduction' }>>([]);
+  const [salaryEntryForm, setSalaryEntryForm] = useState({
+    employee_id: '',
+    work_date: new Date().toISOString().slice(0, 10),
+    entry_type: 'rubric' as 'base_salary' | 'rubric',
+    payroll_item_id: '',
+    amount: '',
+    notes: '',
+  });
+  useEffect(() => {
+    setSalaryEntryForm((previous) => ({ ...previous, work_date: `${month}-01` }));
+  }, [month]);
   const [shifts, setShifts] = useState<Array<{ id: string; code: string; name: string; start_time: string; end_time: string; is_night_shift: boolean }>>([]);
   const [shiftForm, setShiftForm] = useState({ code: '', name: '', start_time: '08:00', end_time: '17:00', is_night_shift: false });
   const [attForm, setAttForm] = useState({
@@ -807,12 +832,16 @@ export function PeopleView({
             closed: typeof attendanceClosed;
             records: typeof attendanceRows;
             overtimeRequests: typeof overtimeRows;
+            payrollEntries: typeof attendancePayrollEntries;
+            payrollItems: typeof attendancePayrollItems;
           }>(`/api/hr/attendance?month=${month}`),
           apiRequest<typeof shifts>('/api/hr/shifts'),
         ]);
         setAttendanceClosed(att.closed);
         setAttendanceRows(att.records);
         setOvertimeRows(att.overtimeRequests);
+        setAttendancePayrollEntries(att.payrollEntries);
+        setAttendancePayrollItems(att.payrollItems);
         setShifts(sh);
       } else if (tab === 'ferias') {
         const data = await apiRequest<{
@@ -2243,7 +2272,7 @@ export function PeopleView({
                                   title={contract.status === 'active' && contract.contract_type === 'prazo_certo' ? 'Renovar contrato' : 'Renovação indisponível'}
                                   aria-label="Renovar contrato"
                                   disabled={!perms?.can_edit || contract.status !== 'active' || contract.contract_type !== 'prazo_certo'}
-                                  onClick={() => { setAmendContractId(contract.id); setAmendForm({ ...amendForm, amendment_type: 'renovacao', effective_date: maputoToday(), new_end_date: '', new_base_salary: '', summary: '' }); }}
+                                  onClick={() => { setAmendContractId(contract.id); setAmendForm({ ...amendForm, amendment_type: 'renovacao', effective_date: maputoToday(), new_end_date: '', summary: '' }); }}
                                   className="rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-30"
                                 ><RefreshCw className="h-4 w-4" /></button>
                                 <button type="button" title="Editar contrato" aria-label="Editar contrato" disabled={!perms?.can_edit || !managedType || contract.status !== 'active'} onClick={() => openContractForm(contract)} className="rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-30"><Pencil className="h-4 w-4" /></button>
@@ -2327,7 +2356,7 @@ export function PeopleView({
                   try {
                     await apiRequest(`/api/hr/contracts/${amendContractId}/amendments`, {
                       method: 'POST',
-                      body: JSON.stringify({ ...amendForm, new_end_date: amendForm.new_end_date || null, new_base_salary: amendForm.new_base_salary ? Number(amendForm.new_base_salary) : null }),
+                      body: JSON.stringify({ ...amendForm, new_end_date: amendForm.new_end_date || null }),
                     });
                     setAmendContractId(null);
                     setMessage({ tone: 'success', text: 'Alteração do contrato registada.' });
@@ -2338,11 +2367,10 @@ export function PeopleView({
                 }} className="grid grid-cols-1 gap-3 rounded-xl border border-brand-200 bg-white p-5 md:grid-cols-4">
                   <h3 className="text-sm font-semibold md:col-span-4">Renovar ou alterar contrato</h3>
                   <select value={amendForm.amendment_type} onChange={(event) => setAmendForm({ ...amendForm, amendment_type: event.target.value as typeof amendForm.amendment_type })} className="rounded border border-slate-300 px-3 py-2 text-sm">
-                    <option value="renovacao">Renovação</option><option value="adenda">Adenda</option><option value="ajuste_salarial">Ajuste salarial</option>
+                    <option value="renovacao">Renovação</option><option value="adenda">Adenda</option><option value="alteracao_cargo">Alteração de cargo</option>
                   </select>
                   <label className="text-xs font-medium text-slate-700">Data efectiva<input required type="date" value={amendForm.effective_date} onChange={(event) => setAmendForm({ ...amendForm, effective_date: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
                   <label className="text-xs font-medium text-slate-700">Nova data de fim<input type="date" value={amendForm.new_end_date} onChange={(event) => setAmendForm({ ...amendForm, new_end_date: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
-                  <label className="text-xs font-medium text-slate-700">Novo salário (opcional)<input type="number" min="0" step="0.01" value={amendForm.new_base_salary} onChange={(event) => setAmendForm({ ...amendForm, new_base_salary: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
                   <input required placeholder="Descreva a alteração" value={amendForm.summary} onChange={(event) => setAmendForm({ ...amendForm, summary: event.target.value })} className="rounded border border-slate-300 px-3 py-2 text-sm md:col-span-3" />
                   <div className="flex gap-2"><button type="submit" className="rounded bg-brand-700 px-4 py-2 text-sm font-semibold text-white">Guardar</button><button type="button" onClick={() => setAmendContractId(null)} className="rounded border border-slate-300 px-4 py-2 text-sm">Cancelar</button></div>
                 </form>
@@ -2422,8 +2450,8 @@ export function PeopleView({
                         <label className="text-xs font-semibold text-slate-700">Local de trabalho
                           <input value={contractForm.work_location} onChange={(event) => setContractForm({ ...contractForm, work_location: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
                         </label>
-                        <label className="text-xs font-semibold text-slate-700">Salário base (MT) *
-                          <input required type="number" min="0" step="0.01" value={contractForm.base_salary} onChange={(event) => setContractForm({ ...contractForm, base_salary: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                        <label className="text-xs font-semibold text-slate-700">{contractEditingId ? 'Salário base (alterar via Assiduidade)' : 'Salário base inicial (MT) *'}
+                          <input required={!contractEditingId} disabled={Boolean(contractEditingId)} type="number" min="0" step="0.01" value={contractForm.base_salary} onChange={(event) => setContractForm({ ...contractForm, base_salary: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal disabled:bg-slate-100 disabled:text-slate-500" />
                         </label>
                         <label className="text-xs font-semibold text-slate-700">Periodicidade *
                           <select value={contractForm.salary_periodicity} onChange={(event) => setContractForm({ ...contractForm, salary_periodicity: event.target.value as typeof contractForm.salary_periodicity })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"><option value="mensal">Mensal</option><option value="quinzenal">Quinzenal</option><option value="semanal">Semanal</option></select>
@@ -2534,8 +2562,13 @@ export function PeopleView({
                         type="button"
                         onClick={async () => {
                           try {
-                            await apiRequest('/api/hr/attendance/close-month', { method: 'POST', body: JSON.stringify({ period_month: month }) });
-                            setMessage({ tone: 'success', text: `Assiduidade de ${month} fechada e bloqueada.` });
+                            const result = await apiRequest<{ payrollCalculated: boolean }>('/api/hr/attendance/close-month', { method: 'POST', body: JSON.stringify({ period_month: month }) });
+                            setMessage({
+                              tone: result.payrollCalculated ? 'success' : 'warning',
+                              text: result.payrollCalculated
+                                ? `Assiduidade de ${month} fechada. A folha salarial foi calculada automaticamente e está pronta para revisão.`
+                                : `Assiduidade de ${month} fechada. A folha já estava num estado avançado e não foi recalculada automaticamente.`,
+                            });
                             void loadTab('assiduidade');
                           } catch (err) {
                             setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao fechar mês.' });
@@ -2555,9 +2588,122 @@ export function PeopleView({
                 <StateBanner
                   tone="info"
                   title={`Período ${month} fechado (imutável)`}
-                  message={`Total de ${attendanceClosed.total_records} registo(s) e ${attendanceClosed.total_absences} falta(s). Esta informação será usada nos salários.`}
+                  message={`Total de ${attendanceClosed.total_records} registo(s) e ${attendanceClosed.total_absences} falta(s). O processamento salarial foi iniciado a partir destes dados.`}
                 />
               )}
+
+              <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">Salários e rubricas da Assiduidade</h3>
+                  <p className="mt-1 text-xs text-slate-500">Registe alterações salariais pela data efectiva e abonos/descontos pela data a que se aplicam. O fecho do mês calcula a folha automaticamente.</p>
+                </div>
+                {!attendanceClosed && perms?.can_create && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (salaryEntryForm.work_date.slice(0, 7) !== month) {
+                        setMessage({ tone: 'error', text: 'A data do lançamento deve pertencer ao mês seleccionado.' });
+                        return;
+                      }
+                      try {
+                        await apiRequest('/api/hr/attendance/payroll-entries', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            ...salaryEntryForm,
+                            payroll_item_id: salaryEntryForm.entry_type === 'rubric' ? salaryEntryForm.payroll_item_id : null,
+                            amount: Number(salaryEntryForm.amount),
+                          }),
+                        });
+                        setMessage({ tone: 'success', text: salaryEntryForm.entry_type === 'base_salary' ? 'Alteração salarial registada.' : 'Rubrica variável registada.' });
+                        setSalaryEntryForm({ ...salaryEntryForm, amount: '', notes: '' });
+                        void loadTab('assiduidade');
+                      } catch (err) {
+                        setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao registar lançamento salarial.' });
+                      }
+                    }}
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
+                  >
+                    <label className="text-xs font-medium text-slate-700">
+                      Tipo
+                      <select value={salaryEntryForm.entry_type} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, entry_type: e.target.value as typeof salaryEntryForm.entry_type, payroll_item_id: '' })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs">
+                        <option value="base_salary">Alteração de salário base</option>
+                        <option value="rubric">Abono / desconto</option>
+                      </select>
+                    </label>
+                    <label className="text-xs font-medium text-slate-700">
+                      Colaborador
+                      <select required value={salaryEntryForm.employee_id} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, employee_id: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs">
+                        <option value="">Seleccione</option>
+                        {employees.filter((employee) => employee.status === 'active').map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name}</option>)}
+                      </select>
+                    </label>
+                    <label className="text-xs font-medium text-slate-700">
+                      Data efectiva
+                      <input required type="date" value={salaryEntryForm.work_date} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, work_date: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs font-mono" />
+                    </label>
+                    {salaryEntryForm.entry_type === 'rubric' && (
+                      <label className="text-xs font-medium text-slate-700">
+                        Rubrica
+                        <select required value={salaryEntryForm.payroll_item_id} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, payroll_item_id: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs">
+                          <option value="">Seleccione</option>
+                          {attendancePayrollItems.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.kind === 'earning' ? 'abono' : 'desconto'})</option>)}
+                        </select>
+                      </label>
+                    )}
+                    <label className="text-xs font-medium text-slate-700">
+                      {salaryEntryForm.entry_type === 'base_salary' ? 'Novo salário mensal (MT)' : 'Valor (MT)'}
+                      <input required type="number" min="0.01" step="0.01" value={salaryEntryForm.amount} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, amount: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs font-mono" />
+                    </label>
+                    <label className="text-xs font-medium text-slate-700">
+                      Motivo
+                      <input required minLength={3} maxLength={240} value={salaryEntryForm.notes} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, notes: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs" />
+                    </label>
+                    <button type="submit" disabled={!employees.some((employee) => employee.status === 'active') || (salaryEntryForm.entry_type === 'rubric' && attendancePayrollItems.length === 0)} className="lg:col-span-6 justify-self-end rounded-lg bg-brand-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                      Registar lançamento
+                    </button>
+                  </form>
+                )}
+                {attendancePayrollEntries.length === 0 ? (
+                  <p className="text-xs text-slate-500">Não existem alterações salariais ou rubricas variáveis em {month}.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                        <tr><th className="px-3 py-2">Data</th><th className="px-3 py-2">Colaborador</th><th className="px-3 py-2">Lançamento</th><th className="px-3 py-2 text-right">Valor</th><th className="px-3 py-2">Motivo</th><th className="px-3 py-2"></th></tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {attendancePayrollEntries.map((entry) => (
+                          <tr key={entry.id}>
+                            <td className="px-3 py-2 font-mono">{formatDateMz(entry.work_date)}</td>
+                            <td className="px-3 py-2 font-medium">{entry.employee_name}</td>
+                            <td className="px-3 py-2">{entry.entry_type === 'base_salary' ? 'Salário base' : `${entry.item_name ?? 'Rubrica'} · ${entry.kind === 'earning' ? 'abono' : 'desconto'}`}</td>
+                            <td className="px-3 py-2 text-right font-mono">{formatMzn(Number(entry.amount))}{entry.entry_type === 'base_salary' ? ' / mês' : ''}</td>
+                            <td className="px-3 py-2">{entry.notes ?? '—'}</td>
+                            <td className="px-3 py-2 text-right">
+                              {!attendanceClosed && perms?.can_edit && (
+                                <button
+                                  type="button"
+                                  aria-label={entry.entry_type === 'base_salary' ? 'Remover alteração salarial' : 'Remover rubrica'}
+                                  onClick={async () => {
+                                    try {
+                                      await apiRequest(`/api/hr/attendance/payroll-entries/${entry.id}`, { method: 'DELETE' });
+                                      setMessage({ tone: 'success', text: 'Rubrica removida.' });
+                                      void loadTab('assiduidade');
+                                    } catch (err) {
+                                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao remover rubrica.' });
+                                    }
+                                  }}
+                                  className="text-slate-500 hover:text-red-700"
+                                ><Trash2 className="h-4 w-4" /></button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
 
               {!attendanceClosed && perms?.can_create && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -2638,7 +2784,7 @@ export function PeopleView({
                       <Upload className="w-4 h-4 text-brand-700" />
                       Registo manual por planilha
                     </div>
-                    <p className="mt-1 text-xs text-slate-500">Para empresas sem relógio de ponto. Uma linha por colaborador e dia.</p>
+                    <p className="mt-1 text-xs text-slate-500">Para empresas sem relógio de ponto. Preencha a folha do mês seleccionado no mapa anual.</p>
                   </div>
                   <button
                     type="button"
@@ -2669,7 +2815,7 @@ export function PeopleView({
                         const preview = await apiRequest<{
                           validRows: AttendanceImportRow[];
                           errors: Array<{ rowNumber: number; message: string }>;
-                        }>('/api/hr/attendance/import-preview', { method: 'POST', body: fd });
+                        }>(`/api/hr/attendance/import-preview?month=${encodeURIComponent(month)}`, { method: 'POST', body: fd });
                         setAttPreview(preview);
                       } catch (err) {
                         setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao ler ficheiro.' });
@@ -2680,7 +2826,7 @@ export function PeopleView({
                     className="text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded file:border-0 file:bg-slate-100 disabled:opacity-50"
                   />
                 )}
-                <p className="text-xs text-slate-500">A importação valida cada data; períodos fechados e marcações existentes serão indicados na pré-visualização.</p>
+                <p className="text-xs text-slate-500">A importação lê apenas a folha do mês seleccionado e valida períodos fechados e marcações existentes.</p>
                 {attImportLoading && <p role="status" className="text-xs text-slate-600">A validar ou guardar as marcações...</p>}
                 {attPreview && (
                   <div className="space-y-3">

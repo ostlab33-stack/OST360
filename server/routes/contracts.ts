@@ -1275,6 +1275,9 @@ router.patch('/hr/contracts/:id', requireTenant, requirePermission('pessoas', 'c
         if (before.employee_id !== data.employee_id) {
           throw new ContractRuleError('O colaborador associado não pode ser alterado num contrato existente.');
         }
+        if (Number(before.base_salary) !== Number(data.base_salary)) {
+          throw new ContractRuleError('Registe as alterações salariais através da Assiduidade.');
+        }
         const employeeRes = await client.query(
           `SELECT technical_level, professional_category FROM employees
            WHERE id = $1 AND company_id = $2 AND status = 'active'`,
@@ -1449,36 +1452,6 @@ router.post('/hr/contracts/:id/amendments', requireTenant, requirePermission('pe
             [id, tenant.companyId, data.new_end_date]
           );
           await synchronizeContractAlerts(client, tenant.companyId, id);
-        }
-        if (data.new_base_salary !== undefined && data.new_base_salary !== null) {
-          await client.query(
-            `UPDATE employment_contracts SET base_salary = $3 WHERE id = $1 AND company_id = $2`,
-            [id, tenant.companyId, data.new_base_salary]
-          );
-          const employeeRes = await client.query(
-            `SELECT base_salary FROM employees
-             WHERE id = $1 AND company_id = $2 FOR UPDATE`,
-            [contract.employee_id, tenant.companyId]
-          );
-          const employee = employeeRes.rows[0] as { base_salary: string } | undefined;
-          if (!employee) throw new ContractRuleError('O colaborador associado não pertence à empresa.');
-          if (Number(employee.base_salary) !== Number(data.new_base_salary)) {
-            await client.query(
-              `UPDATE employees SET base_salary = $3 WHERE id = $1 AND company_id = $2`,
-              [contract.employee_id, tenant.companyId, data.new_base_salary]
-            );
-            await client.query(
-              `INSERT INTO employee_history (
-                 company_id, employee_id, effective_date, change_type, previous_salary,
-                 new_salary, reason, recorded_by_membership_id
-               ) VALUES ($1,$2,$3,'ajuste_salarial',$4,$5,$6,$7)`,
-              [
-                tenant.companyId, contract.employee_id, data.effective_date,
-                employee.base_salary, data.new_base_salary, data.summary,
-                tenant.membershipId,
-              ]
-            );
-          }
         }
         await writeAuditLog(client, {
           companyId: tenant.companyId,

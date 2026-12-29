@@ -7,11 +7,8 @@ import {
   FileText,
   ListChecks,
   Lock,
-  Plus,
   Printer,
   RefreshCw,
-  Trash2,
-  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -28,7 +25,7 @@ import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import { apiRequest, downloadProtectedFile } from '../lib/api.ts';
 import { CalculationModal, EmptyState, LoadingRows, SectionHeader, StateBanner } from './ui.tsx';
 
-export type PayrollTab = 'folhas' | 'rubricas' | 'mapas' | 'portal';
+export type PayrollTab = 'processamento' | 'rubricas' | 'mapas';
 
 interface AdjustmentRow {
   id: string;
@@ -102,26 +99,6 @@ interface AnnualStatementResponse {
   generatedAt: string;
 }
 
-interface MyPayslipsResponse {
-  linkedEmployee: {
-    id: string;
-    employee_code: string;
-    full_name: string;
-    nuit: string | null;
-    inss_number: string | null;
-  } | null;
-  payslips: Array<
-    PayrollLineRecord & {
-      period_month: string;
-      run_type: 'regular' | 'rectification';
-      run_status: string;
-      closed_at: string | null;
-      paid_at: string | null;
-    }
-  >;
-  emailDeliveryStatus: string;
-}
-
 export function PayrollView({
   session,
   activeTab,
@@ -134,7 +111,7 @@ export function PayrollView({
   const isEmployeeOnly = session.membership?.role === 'colaborador';
   const perms = session.permissions?.salarios;
 
-  const effectiveTab: PayrollTab = isEmployeeOnly ? 'portal' : activeTab;
+  const effectiveTab = activeTab;
 
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ tone: 'success' | 'error' | 'warning' | 'info'; text: string } | null>(null);
@@ -149,16 +126,6 @@ export function PayrollView({
   const [employeesForMap, setEmployeesForMap] = useState<Array<{ id: string; employee_code: string; full_name: string }>>([]);
 
   // Formularios
-  const [newRunForm, setNewRunForm] = useState({
-    period_month: new Date().toISOString().slice(0, 7),
-    notes: '',
-  });
-  const [adjForm, setAdjForm] = useState({
-    employee_id: '',
-    payroll_item_id: '',
-    amount: '',
-    notes: '',
-  });
   const [itemForm, setItemForm] = useState({
     code: '',
     name: '',
@@ -175,16 +142,12 @@ export function PayrollView({
   const [statementYear, setStatementYear] = useState<string>(String(new Date().getFullYear()));
   const [annualStatement, setAnnualStatement] = useState<AnnualStatementResponse | null>(null);
 
-  // Portal do colaborador
-  const [portalData, setPortalData] = useState<MyPayslipsResponse | null>(null);
-
   const tabs: Array<{ key: PayrollTab; label: string; icon: typeof Calculator }> = isEmployeeOnly
-    ? [{ key: 'portal', label: 'Os meus recibos', icon: UserCheck }]
+    ? []
     : [
-        { key: 'folhas', label: 'Processamento mensal', icon: Calculator },
+        { key: 'mapas', label: 'Mapas', icon: Download },
         { key: 'rubricas', label: 'Rubricas', icon: ListChecks },
-        { key: 'mapas', label: 'Mapas e declarações', icon: Download },
-        { key: 'portal', label: 'Portal do colaborador', icon: UserCheck },
+        { key: 'processamento', label: 'Processamento', icon: Calculator },
       ];
 
   const loadRunsAndItems = useCallback(async () => {
@@ -201,9 +164,6 @@ export function PayrollView({
         setSelectedRunId((prev) => prev ?? runsData[0].id);
         setMapRunId((prev) => prev || runsData[0].id);
       }
-      if (itemsData.length > 0) {
-        setAdjForm((prev) => (prev.payroll_item_id ? prev : { ...prev, payroll_item_id: itemsData[0].id }));
-      }
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao carregar dados salariais.' });
     } finally {
@@ -217,7 +177,6 @@ export function PayrollView({
       setRunDetail(detail);
       setEmployeesForMap(detail.activeEmployees.map((e) => ({ id: e.id, employee_code: e.employee_code, full_name: e.full_name })));
       if (detail.activeEmployees.length > 0) {
-        setAdjForm((prev) => (prev.employee_id ? prev : { ...prev, employee_id: detail.activeEmployees[0].id }));
         setStatementEmpId((prev) => prev || detail.activeEmployees[0].id);
       }
     } catch (err) {
@@ -225,28 +184,14 @@ export function PayrollView({
     }
   }, []);
 
-  const loadPortal = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await apiRequest<MyPayslipsResponse>('/api/payroll/my-payslips');
-      setPortalData(data);
-    } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao carregar recibos.' });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    if (effectiveTab === 'portal') {
-      void loadPortal();
-    } else {
+    if (!isEmployeeOnly) {
       void loadRunsAndItems();
     }
-  }, [effectiveTab, loadPortal, loadRunsAndItems]);
+  }, [effectiveTab, isEmployeeOnly, loadRunsAndItems]);
 
   useEffect(() => {
-    if (!isEmployeeOnly && selectedRunId && (effectiveTab === 'folhas' || effectiveTab === 'mapas')) {
+    if (!isEmployeeOnly && selectedRunId && (effectiveTab === 'processamento' || effectiveTab === 'mapas')) {
       void loadRunDetail(selectedRunId);
     }
   }, [effectiveTab, isEmployeeOnly, loadRunDetail, selectedRunId]);
@@ -264,28 +209,6 @@ export function PayrollView({
         .catch(() => undefined);
     }
   }, [effectiveTab, employeesForMap.length, isEmployeeOnly]);
-
-  async function handleCreateRun(e: FormEvent) {
-    e.preventDefault();
-    setMessage(null);
-    try {
-      const created = await apiRequest<PayrollRunRecord>('/api/payroll/runs', {
-        method: 'POST',
-        body: JSON.stringify({
-          period_month: newRunForm.period_month,
-          run_type: 'regular',
-          notes: newRunForm.notes || null,
-        }),
-      });
-      setMessage({ tone: 'success', text: `Folha ${created.period_month} criada em rascunho.` });
-      setNewRunForm({ ...newRunForm, notes: '' });
-      setSelectedRunId(created.id);
-      await loadRunsAndItems();
-      await loadRunDetail(created.id);
-    } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao criar folha.' });
-    }
-  }
 
   async function handleRectify(sourceRun: PayrollRunRecord) {
     setMessage(null);
@@ -320,7 +243,7 @@ export function PayrollView({
         approve: res.singleUserOverride
           ? 'Folha aprovada (excepção de utilizador único registada em auditoria).'
           : 'Folha aprovada com sucesso.',
-        close: 'Folha fechada e tornada imutável. Recibos disponíveis no Portal do Colaborador.',
+        close: 'Folha fechada e tornada imutável.',
         'mark-paid': 'Folha marcada como paga.',
       };
       setMessage({ tone: 'success', text: labels[action] });
@@ -328,39 +251,6 @@ export function PayrollView({
       await loadRunDetail(runId);
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Não foi possível concluir a operação.' });
-    }
-  }
-
-  async function handleAddAdjustment(e: FormEvent) {
-    e.preventDefault();
-    if (!selectedRunId) return;
-    setMessage(null);
-    try {
-      await apiRequest(`/api/payroll/runs/${selectedRunId}/adjustments`, {
-        method: 'POST',
-        body: JSON.stringify({
-          employee_id: adjForm.employee_id,
-          payroll_item_id: adjForm.payroll_item_id,
-          amount: Number(adjForm.amount),
-          notes: adjForm.notes || null,
-        }),
-      });
-      setAdjForm({ ...adjForm, amount: '', notes: '' });
-      setMessage({ tone: 'success', text: 'Lançamento variável adicionado. Recalcule a folha para actualizar totais.' });
-      await loadRunDetail(selectedRunId);
-    } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao registar lançamento.' });
-    }
-  }
-
-  async function handleDeleteAdjustment(adjId: string) {
-    if (!selectedRunId) return;
-    setMessage(null);
-    try {
-      await apiRequest(`/api/payroll/runs/${selectedRunId}/adjustments/${adjId}`, { method: 'DELETE' });
-      await loadRunDetail(selectedRunId);
-    } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao remover lançamento.' });
     }
   }
 
@@ -443,14 +333,12 @@ export function PayrollView({
     }
   }
 
-  const runEditable = runDetail ? ['draft', 'calculated', 'in_review'].includes(runDetail.run.status) : false;
-
   return (
     <div className="space-y-6">
       <div className="print:hidden space-y-6">
         <SectionHeader
           title="Salários"
-          subtitle="Processamento mensal, IRPS (Lei 11/2025), INSS (3% + 4%), recibos PDF, mapas e portal do colaborador."
+          subtitle="Processamento automático a partir da Assiduidade, rubricas, IRPS, INSS e mapas salariais."
         />
 
         {/* Navegacao de separadores */}
@@ -481,60 +369,19 @@ export function PayrollView({
         )}
 
         {/* TAB 1: PROCESSAMENTO MENSAL */}
-        {effectiveTab === 'folhas' && (
+        {effectiveTab === 'processamento' && (
           <div className="space-y-6">
             <StateBanner
               tone="info"
-              message="A ligação automática à Tesouraria e à Contabilidade está activa (requer contas configuradas em Tesouraria e Contabilidade → Ligação ERP). As folhas fechadas e pagas ficam protegidas; correcções fazem-se por folha de rectificação."
+              message="A folha regular é criada e calculada automaticamente quando a Assiduidade do mês é fechada. As folhas fechadas e pagas ficam protegidas; correcções fazem-se por folha de rectificação."
             />
-
-            {perms?.can_create && (
-              <form
-                onSubmit={(e) => void handleCreateRun(e)}
-                className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-end gap-4"
-              >
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="new-run-month">
-                    Período (AAAA-MM)
-                  </label>
-                  <input
-                    id="new-run-month"
-                    type="month"
-                    required
-                    value={newRunForm.period_month}
-                    onChange={(e) => setNewRunForm({ ...newRunForm, period_month: e.target.value })}
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[42px]"
-                  />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="new-run-notes">
-                    Observações (opcional)
-                  </label>
-                  <input
-                    id="new-run-notes"
-                    type="text"
-                    value={newRunForm.notes}
-                    onChange={(e) => setNewRunForm({ ...newRunForm, notes: e.target.value })}
-                    placeholder="Ex.: Processamento regular de salários"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[42px]"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[42px] shrink-0"
-                >
-                  <Plus className="w-4 h-4" />
-                  Nova folha mensal
-                </button>
-              </form>
-            )}
 
             {loading ? (
               <LoadingRows rows={4} />
             ) : runs.length === 0 ? (
               <EmptyState
                 title="Ainda não existem folhas de salários"
-                description="Crie a primeira folha mensal acima. Certifique-se de que existem colaboradores activos na área Pessoas."
+                description="Registe a Assiduidade e feche o mês em Pessoas para gerar o primeiro processamento salarial."
               />
             ) : (
               <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
@@ -615,7 +462,7 @@ export function PayrollView({
                     </div>
 
                     <div className="flex flex-wrap gap-2">
-                      {perms?.can_edit && ['draft', 'calculated', 'in_review'].includes(runDetail.run.status) && (
+                      {perms?.can_edit && runDetail.run.run_type === 'rectification' && ['draft', 'calculated', 'in_review'].includes(runDetail.run.status) && (
                         <button
                           type="button"
                           onClick={() => void handleRunAction(runDetail.run.id, 'calculate')}
@@ -703,108 +550,35 @@ export function PayrollView({
                   </div>
                 </div>
 
-                {/* Lancamentos variaveis (antes da aprovacao/fecho) */}
-                {runEditable && perms?.can_edit && (
-                  <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                    <h4 className="text-sm font-semibold text-slate-900">Lançamentos variáveis desta folha</h4>
-                    {items.length === 0 || runDetail.activeEmployees.length === 0 ? (
-                      <p className="text-xs text-slate-600">
-                        Para adicionar abonos ou descontos variáveis, certifique-se de que existem colaboradores activos e rubricas configuradas no separador Rubricas.
-                      </p>
-                    ) : (
-                      <form onSubmit={(e) => void handleAddAdjustment(e)} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-                        <div>
-                          <label className="block text-xs font-medium text-slate-700 mb-1">Colaborador</label>
-                          <select
-                            value={adjForm.employee_id}
-                            onChange={(e) => setAdjForm({ ...adjForm, employee_id: e.target.value })}
-                            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]"
-                          >
-                            {runDetail.activeEmployees.map((emp) => (
-                              <option key={emp.id} value={emp.id}>{emp.full_name}</option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-slate-700 mb-1">Rubrica</label>
-                          <select
-                            value={adjForm.payroll_item_id}
-                            onChange={(e) => setAdjForm({ ...adjForm, payroll_item_id: e.target.value })}
-                            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]"
-                          >
-                            {items.map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {item.name} ({item.kind === 'earning' ? '+' : '−'})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-slate-700 mb-1">Valor (MZN)</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0.01"
-                            required
-                            value={adjForm.amount}
-                            onChange={(e) => setAdjForm({ ...adjForm, amount: e.target.value })}
-                            className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-slate-700 mb-1">Nota</label>
-                          <input
-                            type="text"
-                            value={adjForm.notes}
-                            onChange={(e) => setAdjForm({ ...adjForm, notes: e.target.value })}
-                            placeholder="Opcional"
-                            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]"
-                          />
-                        </div>
-                        <button
-                          type="submit"
-                          className="px-3.5 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]"
-                        >
-                          Adicionar
-                        </button>
-                      </form>
-                    )}
-
-                    {runDetail.adjustments.length > 0 && (
-                      <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg text-xs">
-                        {runDetail.adjustments.map((adj) => (
-                          <li key={adj.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                            <div>
-                              <span className="font-medium text-slate-900">{adj.employee_name}</span>
-                              {' · '}
-                              <span className="text-slate-700">{adj.item_name}</span>
-                              {adj.notes ? <span className="text-slate-500"> ({adj.notes})</span> : null}
-                            </div>
-                            <div className="flex items-center gap-3 shrink-0">
-                              <span className="font-mono tabular-nums text-slate-900">
-                                {adj.kind === 'earning' ? '+' : '−'}{formatMzn(Number(adj.amount))}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteAdjustment(adj.id)}
-                                className="p-1.5 text-slate-500 hover:text-red-700"
-                                aria-label="Remover lançamento"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
+                <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+                  <h4 className="text-sm font-semibold text-slate-900">Rubricas aplicadas</h4>
+                  <p className="text-xs text-slate-500">Os abonos e descontos variáveis vêm dos lançamentos de Pessoas → Assiduidade.</p>
+                  {runDetail.adjustments.length === 0 ? (
+                    <p className="text-xs text-slate-500">Sem rubricas variáveis adicionais neste processamento.</p>
+                  ) : (
+                    <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg text-xs">
+                      {runDetail.adjustments.map((adj) => (
+                        <li key={adj.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                          <div>
+                            <span className="font-medium text-slate-900">{adj.employee_name}</span>
+                            {' · '}
+                            <span className="text-slate-700">{adj.item_name}</span>
+                            {adj.notes ? <span className="text-slate-500"> ({adj.notes})</span> : null}
+                          </div>
+                          <span className="font-mono tabular-nums text-slate-900">
+                            {adj.kind === 'earning' ? '+' : '−'}{formatMzn(Number(adj.amount))}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
 
                 {/* Tabela de recibos calculados */}
                 {runDetail.lines.length === 0 ? (
                   <EmptyState
                     title="Folha ainda sem linhas calculadas"
-                    description="Clique em «Calcular folha» para apurar salários proporcionais, faltas, horas extra, IRPS e INSS."
+                    description="A folha é calculada automaticamente ao fechar o mês de Assiduidade."
                   />
                 ) : (
                   <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
@@ -873,7 +647,7 @@ export function PayrollView({
         )}
 
         {/* TAB 2: RUBRICAS */}
-        {effectiveTab === 'rubricas' && (
+        {effectiveTab === 'rubricas' && !isEmployeeOnly && (
           <div className="space-y-6">
             {perms?.can_create && (
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -1003,7 +777,7 @@ export function PayrollView({
         )}
 
         {/* TAB 3: MAPAS E DECLARACAO ANUAL */}
-        {effectiveTab === 'mapas' && (
+        {effectiveTab === 'mapas' && !isEmployeeOnly && (
           <div className="space-y-6">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
               <h3 className="text-sm font-semibold text-slate-900">Exportar mapas da folha mensal (CSV)</h3>
@@ -1105,92 +879,12 @@ export function PayrollView({
           </div>
         )}
 
-        {/* TAB 4: PORTAL DO COLABORADOR */}
-        {effectiveTab === 'portal' && (
-          <div className="space-y-5">
-            <StateBanner
-              tone="info"
-              message="Envio automático de recibos por e-mail: Não integrado. Os seus recibos fechados ou pagos ficam disponíveis abaixo para consulta e impressão em PDF."
-            />
-
-            {loading ? (
-              <LoadingRows rows={3} />
-            ) : !portalData?.linkedEmployee ? (
-              <EmptyState
-                title="Conta sem ficha de colaborador associada"
-                description="Peça ao administrador ou RH para associar o seu utilizador à ficha de colaborador na área Pessoas."
-              />
-            ) : portalData.payslips.length === 0 ? (
-              <EmptyState
-                title={`Olá, ${portalData.linkedEmployee.full_name}`}
-                description="Ainda não existem recibos salariais fechados ou pagos associados ao seu registo."
-              />
-            ) : (
-              <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
-                <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">{portalData.linkedEmployee.full_name}</p>
-                    <p className="text-xs text-slate-500">
-                      {portalData.linkedEmployee.employee_code} · NUIT: {portalData.linkedEmployee.nuit ?? 'Não registado'} · INSS: {portalData.linkedEmployee.inss_number ?? 'Não registado'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleLoadAnnualStatement(portalData.linkedEmployee!.id, String(new Date().getFullYear()))}
-                    className="text-xs font-semibold text-brand-700 border border-brand-200 px-3 py-2 rounded-lg hover:bg-brand-50 min-h-[38px]"
-                  >
-                    Declaração anual {new Date().getFullYear()}
-                  </button>
-                </div>
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                    <tr>
-                      <th className="text-left px-4 py-3 font-semibold">Período</th>
-                      <th className="text-left px-4 py-3 font-semibold">Estado</th>
-                      <th className="text-right px-4 py-3 font-semibold">Bruto</th>
-                      <th className="text-right px-4 py-3 font-semibold">IRPS</th>
-                      <th className="text-right px-4 py-3 font-semibold">INSS 3%</th>
-                      <th className="text-right px-4 py-3 font-semibold">Líquido</th>
-                      <th className="text-right px-4 py-3 font-semibold">Acções</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {portalData.payslips.map((p) => (
-                      <tr key={p.id}>
-                        <td className="px-4 py-3 font-mono font-medium text-slate-900">
-                          {p.period_month}
-                          {p.run_type === 'rectification' ? ' (rect.)' : ''}
-                        </td>
-                        <td className="px-4 py-3 text-xs text-emerald-700 font-semibold">
-                          {p.run_status === 'paid' ? 'Pago' : 'Fechado'}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums">{formatMzn(Number(p.gross_total))}</td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700">{formatMzn(Number(p.irps_amount))}</td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700">{formatMzn(Number(p.inss_employee))}</td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold text-slate-900">{formatMzn(Number(p.net_total))}</td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
-                          <button
-                            type="button"
-                            onClick={() => setCalcModal(p.explanation_json as unknown as CalculationExplanation)}
-                            className="text-xs font-medium text-brand-700 hover:underline"
-                          >
-                            Cálculo
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenPayslip(p.id)}
-                            className="text-xs font-medium text-slate-700 hover:underline"
-                          >
-                            Imprimir PDF
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+        {isEmployeeOnly && (
+          <StateBanner
+            tone="info"
+            title="Portal do colaborador temporariamente indisponível"
+            message="O acesso aos recibos individuais está suspenso. O processamento continua disponível para a gestão salarial da empresa."
+          />
         )}
       </div>
 

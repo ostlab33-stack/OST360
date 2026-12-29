@@ -67,6 +67,38 @@ export const payrollAdjustmentSchema = z.object({
   notes: z.string().trim().max(240).optional().nullable(),
 });
 
+export const attendancePayrollEntrySchema = z.object({
+  employee_id: z.string().uuid(),
+  work_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use o formato AAAA-MM-DD.'),
+  entry_type: z.enum(['base_salary', 'rubric']),
+  payroll_item_id: z.string().uuid().optional().nullable(),
+  amount: z.number().min(0.01, 'O valor deve ser positivo.').max(100_000_000),
+  notes: z.string().trim().min(3, 'Indique o motivo do lançamento.').max(240),
+}).superRefine((entry, context) => {
+  const date = new Date(`${entry.work_date}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== entry.work_date) {
+    context.addIssue({
+      code: 'custom',
+      path: ['work_date'],
+      message: 'A data do lançamento não é válida.',
+    });
+  }
+  if (entry.entry_type === 'base_salary' && entry.payroll_item_id) {
+    context.addIssue({
+      code: 'custom',
+      path: ['payroll_item_id'],
+      message: 'Uma alteração de salário base não pode usar uma rubrica.',
+    });
+  }
+  if (entry.entry_type === 'rubric' && !entry.payroll_item_id) {
+    context.addIssue({
+      code: 'custom',
+      path: ['payroll_item_id'],
+      message: 'Seleccione uma rubrica salarial.',
+    });
+  }
+});
+
 export interface PayrollItemRecord {
   id: string;
   company_id: string;

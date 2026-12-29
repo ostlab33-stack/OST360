@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
 import {
-  buildAttendanceImportWorkbook,
   parseAttendanceImport,
 } from '../server/attendanceImport.ts';
+import { buildAttendanceImportWorkbook } from '../server/attendanceWorkbook.ts';
 
-test('modelo de assiduidade inclui instruções, registo e lista da empresa com validações', async () => {
+test('modelo de assiduidade gera folhas mensais de Dezembro 2026 a Dezembro 2027', async () => {
   const buffer = await buildAttendanceImportWorkbook('Empresa de Teste', [
     { employee_code: 'COL-001', full_name: 'Ana Teste', department_name: 'Operações' },
   ]);
@@ -14,20 +14,60 @@ test('modelo de assiduidade inclui instruções, registo e lista da empresa com 
   await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
 
   assert.deepEqual(workbook.worksheets.map((sheet) => sheet.name), [
-    'Como preencher',
-    'Registo',
-    'Colaboradores',
-    'Listas',
+    'Dezembro 2026',
+    'Janeiro 2027',
+    'Fevereiro 2027',
+    'Março 2027',
+    'Abril 2027',
+    'Maio 2027',
+    'Junho 2027',
+    'Julho 2027',
+    'Agosto 2027',
+    'Setembro 2027',
+    'Outubro 2027',
+    'Novembro 2027',
+    'Dezembro 2027',
+    'Empresa',
+    'Legenda',
+    'Instruções',
   ]);
-  const register = workbook.getWorksheet('Registo');
-  const roster = workbook.getWorksheet('Colaboradores');
-  assert.ok(register);
-  assert.ok(roster);
-  assert.equal(register.getCell('A6').value, 'Código do colaborador');
-  assert.equal(register.getCell('C7').dataValidation.type, 'list');
-  assert.equal(register.getCell('A7').dataValidation.type, 'list');
-  assert.equal(roster.getCell('A2').value, 'COL-001');
-  assert.equal(roster.getCell('B2').value, 'Ana Teste');
+  const december = workbook.getWorksheet('Dezembro 2026');
+  assert.ok(december);
+  assert.equal(december.getCell('C10').value, 'COLABORADOR');
+  assert.equal(december.getCell('A11').value, 'COL-001');
+  assert.equal(december.getCell('C11').value, 'Ana Teste');
+  assert.equal(december.getCell('F11').dataValidation.type, 'list');
+  assert.equal(december.getCell('AF3').value, 2026);
+  assert.equal(december.getCell('AC3').value, 'Dezembro');
+  assert.equal(december.getCell('AJ10').value, 31);
+});
+
+test('importação do mapa anual lê só o mês seleccionado e converte as siglas', async () => {
+  const source = new ExcelJS.Workbook();
+  await source.xlsx.load((await buildAttendanceImportWorkbook('Empresa de Teste', [
+    { employee_code: 'COL-001', full_name: 'Ana Teste', department_name: 'Operações' },
+  ])) as unknown as ArrayBuffer);
+  source.getWorksheet('Dezembro 2026')!.getCell('F11').value = 'P';
+  source.getWorksheet('Dezembro 2026')!.getCell('G11').value = 'I';
+  source.getWorksheet('Dezembro 2026')!.getCell('H11').value = 'TE';
+  source.getWorksheet('Dezembro 2026')!.getCell('I11').value = 'DS';
+  source.getWorksheet('Janeiro 2027')!.getCell('F11').value = 'FI';
+  const buffer = Buffer.from(await source.xlsx.writeBuffer());
+
+  const december = await parseAttendanceImport('mapa-anual.xlsx', buffer, '2026-12');
+  assert.deepEqual(december.errors, []);
+  assert.deepEqual(december.validRows.map((row) => [row.work_date, row.status]), [
+    ['2026-12-01', 'presente'],
+    ['2026-12-02', 'incompleto'],
+    ['2026-12-03', 'trabalho_externo'],
+    ['2026-12-04', 'descanso_semanal'],
+  ]);
+
+  const january = await parseAttendanceImport('mapa-anual.xlsx', buffer, '2027-01');
+  assert.deepEqual(january.errors, []);
+  assert.equal(january.validRows.length, 1);
+  assert.equal(january.validRows[0].work_date, '2027-01-01');
+  assert.equal(january.validRows[0].status, 'falta_injustificada');
 });
 
 test('pré-visualização aceita o modelo, normaliza valores e respeita células CSV entre aspas', async () => {

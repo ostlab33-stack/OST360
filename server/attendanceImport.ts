@@ -1,15 +1,10 @@
 import ExcelJS from 'exceljs';
 import { ATTENDANCE_STATUSES, ATTENDANCE_STATUS_LABELS, type AttendanceStatus } from '../shared/hrSchemas.ts';
 
-export interface AttendanceRosterEntry {
-  employee_code: string;
-  full_name: string;
-  department_name: string | null;
-}
-
 export interface AttendanceImportRow {
   rowNumber: number;
   employee_code: string;
+  employee_name?: string;
   work_date: string;
   status: AttendanceStatus;
   check_in?: string;
@@ -34,6 +29,23 @@ const STATUS_BY_LABEL = new Map(
     [normalizeHeader(ATTENDANCE_STATUS_LABELS[status]), status],
   ])
 );
+const STATUS_BY_CODE = new Map<string, AttendanceStatus>([
+  ['P', 'presente'],
+  ['A', 'atraso'],
+  ['FJ', 'falta_justificada'],
+  ['FI', 'falta_injustificada'],
+  ['I', 'incompleto'],
+  ['FE', 'feriado'],
+  ['FO', 'folga'],
+  ['FR', 'ferias'],
+  ['L', 'licenca'],
+  ['TE', 'trabalho_externo'],
+  ['DS', 'descanso_semanal'],
+]);
+const PORTUGUESE_MONTHS = [
+  'janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho',
+  'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro',
+];
 
 function normalizeHeader(value: unknown): string {
   return String(value ?? '')
@@ -223,7 +235,8 @@ function normalizeRow(
 
 export async function parseAttendanceImport(
   fileName: string,
-  buffer: Buffer
+  buffer: Buffer,
+  selectedMonth?: string
 ): Promise<AttendanceImportPreview> {
   let rows: Array<{ rowNumber: number; values: Array<ExcelJS.CellValue | string> }>;
   if (fileName.toLowerCase().endsWith('.csv')) {
@@ -231,6 +244,92 @@ export async function parseAttendanceImport(
   } else if (fileName.toLowerCase().endsWith('.xlsx')) {
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+    const monthlySheets = workbook.worksheets.filter((worksheet) =>
+      normalizeHeader(worksheet.getCell('C10').value) === 'colaborador'
+      && normalizeHeader(worksheet.getCell('D10').value) === 'departamento'
+      && normalizeHeader(worksheet.getCell('E10').value) === 'turno'
+    );
+    if (monthlySheets.length) {
+      const monthForSheet = (worksheet: ExcelJS.Worksheet): string | null => {
+        const title = worksheet.name.match(/^(.+?)\s+(\d{4})$/);
+        const monthText = title?.[1] ?? excelCellText(worksheet.getCell('AC3').value);
+        const year = title?.[2] ?? excelCellText(worksheet.getCell('AF3').value);
+        const monthIndex = PORTUGUESE_MONTHS.indexOf(normalizeHeader(monthText));
+        if (monthIndex < 0 || !/^\d{4}$/.test(year)) return null;
+        return `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+      };
+      const matchingSheets = selectedMonth
+        ? monthlySheets.filter((worksheet) => monthForSheet(worksheet) === selectedMonth)
+        : monthlySheets;
+      if (selectedMonth && matchingSheets.length === 0) {
+        return {
+          validRows: [],
+          errors: [{ rowNumber: 1, message: `O ficheiro não contém a folha de ${selectedMonth}.` }],
+        };
+      }
+
+      const validRows: AttendanceImportRow[] = [];
+      const errors: AttendanceImportError[] = [];
+      for (const worksheet of matchingSheets) {
+        const periodMonth = monthForSheet(worksheet);
+        if (!periodMonth) {
+          errors.push({ rowNumber: 1, message: `Não foi possível identificar o mês da folha "${worksheet.name}".` });
+          continue;
+        }
+        const [yearText, monthText] = periodMonth.split('-');
+        const daysInMonth = new Date(Number(yearText), Number(monthText), 0).getDate();
+        worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+          if (rowNumber < 11) return;
+          const employeeCode = excelCellText(row.getCell(1).value as ExcelJS.CellValue);
+          const employeeName = excelCellText(row.getCell(3).value as ExcelJS.CellValue);
+          if (!employeeCode) return;
+          const notes = excelCellText(row.getCell(41).value as ExcelJS.CellValue);
+          for (let column = 6; column <= 36; column += 1) {
+            const rawStatus = excelCellText(row.getCell(column).value as ExcelJS.CellValue).trim().toUpperCase();
+            if (!rawStatus) continue;
+            const day = column - 5;
+            if (day > daysInMonth) {
+              errors.push({ rowNumber, message: `${worksheet.name}, linha ${rowNumber}: o dia ${day} não existe neste mês.` });
+              continue;
+            }
+            const status = STATUS_BY_CODE.get(rawStatus)
+              ?? STATUS_BY_LABEL.get(normalizeHeader(rawStatus));
+            if (!status) {
+              errors.push({ rowNumber, message: `${worksheet.name}, linha ${rowNumber}, dia ${day}: sigla "${rawStatus}" inválida.` });
+              continue;
+            }
+            if (!employeeCode && !employeeName) {
+              errors.push({ rowNumber, message: `${worksheet.name}, linha ${rowNumber}: falta o código do colaborador.` });
+              continue;
+            }
+            validRows.push({
+              rowNumber,
+              employee_code: employeeCode,
+              ...(employeeName ? { employee_name: employeeName } : {}),
+              work_date: `${periodMonth}-${String(day).padStart(2, '0')}`,
+              status,
+              ...(notes ? { notes } : {}),
+            });
+          }
+        });
+      }
+      const seen = new Set<string>();
+      const uniqueRows = validRows.filter((row) => {
+        const identity = row.employee_code.toUpperCase() || normalizeHeader(row.employee_name);
+        const key = `${identity}:${row.work_date}`;
+        if (seen.has(key)) {
+          errors.push({ rowNumber: row.rowNumber, message: `Colaborador e data repetidos no ficheiro: ${row.employee_code}, ${row.work_date}.` });
+          return false;
+        }
+        seen.add(key);
+        return true;
+      });
+      if (uniqueRows.length === 0 && errors.length === 0) {
+        errors.push({ rowNumber: 1, message: 'Nenhuma presença preenchida foi encontrada na folha do mês seleccionado.' });
+      }
+      return { validRows: uniqueRows, errors };
+    }
+
     const worksheet = workbook.getWorksheet('Registo') ?? workbook.worksheets[0];
     if (!worksheet) throw new Error('O ficheiro Excel não contém uma folha.');
     rows = [];
@@ -264,6 +363,10 @@ export async function parseAttendanceImport(
       errors.push({ rowNumber: item.rowNumber, message: result.error });
       continue;
     }
+    if (selectedMonth && result.row!.work_date.slice(0, 7) !== selectedMonth) {
+      errors.push({ rowNumber: item.rowNumber, message: `A data deve pertencer ao mês seleccionado (${selectedMonth}).` });
+      continue;
+    }
     const key = `${result.row!.employee_code.toUpperCase()}:${result.row!.work_date}`;
     if (seen.has(key)) {
       errors.push({ rowNumber: item.rowNumber, message: 'Colaborador e data repetidos no mesmo ficheiro.' });
@@ -277,215 +380,4 @@ export async function parseAttendanceImport(
     errors.push({ rowNumber: 1, message: 'Nenhuma marcação preenchida foi encontrada no ficheiro.' });
   }
   return { validRows, errors };
-}
-
-export async function buildAttendanceImportWorkbook(
-  companyName: string,
-  employees: AttendanceRosterEntry[]
-): Promise<Buffer> {
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'OST Business360';
-  workbook.created = new Date();
-  workbook.modified = new Date();
-
-  const brand = '0F5C4D';
-  const pale = 'E8F3F0';
-  const borderColor = 'D5DDD9';
-  const ink = '1F2937';
-  const muted = '64748B';
-  const border: Partial<ExcelJS.Borders> = {
-    top: { style: 'thin', color: { argb: borderColor } },
-    left: { style: 'thin', color: { argb: borderColor } },
-    bottom: { style: 'thin', color: { argb: borderColor } },
-    right: { style: 'thin', color: { argb: borderColor } },
-  };
-
-  const instructions = workbook.addWorksheet('Como preencher', { views: [{ showGridLines: false }] });
-  instructions.columns = [{ width: 31 }, { width: 92 }];
-  instructions.mergeCells('A1:B1');
-  instructions.getCell('A1').value = 'REGISTO MANUAL DE ASSIDUIDADE';
-  instructions.getCell('A1').font = { name: 'Arial', size: 18, bold: true, color: { argb: 'FFFFFF' } };
-  instructions.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: brand } };
-  instructions.getCell('A1').alignment = { vertical: 'middle' };
-  instructions.getRow(1).height = 38;
-  instructions.mergeCells('A2:B2');
-  instructions.getCell('A2').value = companyName;
-  instructions.getCell('A2').font = { name: 'Arial', size: 13, bold: true, color: { argb: ink } };
-  instructions.getRow(2).height = 26;
-  instructions.mergeCells('A4:B4');
-  instructions.getCell('A4').value = 'Registe manualmente as presenças quando a empresa não utiliza relógio de ponto.';
-  instructions.getCell('A4').font = { name: 'Arial', size: 11, color: { argb: muted } };
-  instructions.getCell('A4').alignment = { wrapText: true };
-
-  const steps = [
-    ['1. Uma linha por dia', 'Na aba Registo, use uma linha para cada colaborador e data. Para a mesma pessoa em vários dias, crie várias linhas.'],
-    ['2. Identifique a pessoa', 'Escolha o código na lista. A aba Colaboradores contém os códigos e nomes dos colaboradores registados nesta empresa.'],
-    ['3. Preencha a marcação', 'Informe a data, o estado, a hora de entrada e saída. Horas trabalhadas é opcional; se deixar vazio, o sistema usa 8 horas para Presente/Atraso e 0 para os outros estados.'],
-    ['4. Guarde sem alterar', 'Não renomeie as abas nem altere os títulos das colunas. Guarde como Excel (.xlsx) ou exporte apenas a aba Registo como CSV.'],
-    ['5. Importe e reveja', 'No sistema, escolha o ficheiro, reveja a prévia e os erros, depois confirme. Registos já existentes não são substituídos; corrija-os pela opção de registo manual.'],
-    ['Estados permitidos', ATTENDANCE_STATUSES.map((status) => ATTENDANCE_STATUS_LABELS[status]).join(' · ')],
-  ];
-  steps.forEach(([label, detail], index) => {
-    const rowNumber = index + 6;
-    instructions.getCell(rowNumber, 1).value = label;
-    instructions.getCell(rowNumber, 2).value = detail;
-    for (let column = 1; column <= 2; column += 1) {
-      const cell = instructions.getCell(rowNumber, column);
-      cell.font = { name: 'Arial', size: 10, bold: column === 1, color: { argb: ink } };
-      cell.alignment = { vertical: 'top', wrapText: true };
-      cell.border = border;
-    }
-    instructions.getRow(rowNumber).height = index === 2 || index === 4 ? 42 : 34;
-    instructions.getCell(rowNumber, 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: pale } };
-  });
-  instructions.mergeCells('A14:B14');
-  instructions.getCell('A14').value = 'O ficheiro inclui códigos e nomes de colaboradores. Guarde-o em local seguro e partilhe apenas com pessoas autorizadas.';
-  instructions.getCell('A14').font = { name: 'Arial', size: 10, bold: true, color: { argb: ink } };
-  instructions.getCell('A14').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4D6' } };
-  instructions.getCell('A14').alignment = { wrapText: true, vertical: 'middle' };
-  instructions.getRow(14).height = 42;
-
-  const register = workbook.addWorksheet('Registo', { views: [{ showGridLines: false }] });
-  register.columns = [
-    { header: 'Código do colaborador', key: 'employee_code', width: 25 },
-    { header: 'Data', key: 'work_date', width: 16 },
-    { header: 'Estado', key: 'status', width: 24 },
-    { header: 'Hora de entrada', key: 'check_in', width: 18 },
-    { header: 'Hora de saída', key: 'check_out', width: 18 },
-    { header: 'Horas trabalhadas', key: 'worked_hours', width: 20 },
-    { header: 'Observações', key: 'notes', width: 42 },
-  ];
-  register.mergeCells('A1:G1');
-  register.getCell('A1').value = 'REGISTO DIÁRIO DE PRESENÇAS';
-  register.getCell('A1').font = { name: 'Arial', size: 17, bold: true, color: { argb: 'FFFFFF' } };
-  register.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: brand } };
-  register.getCell('A1').alignment = { vertical: 'middle' };
-  register.getRow(1).height = 36;
-  register.mergeCells('A2:G2');
-  register.getCell('A2').value = `${companyName} · Uma linha por colaborador e dia · Preencha as células verdes claras`;
-  register.getCell('A2').font = { name: 'Arial', size: 10, color: { argb: muted } };
-  register.getRow(2).height = 24;
-  register.mergeCells('A4:G4');
-  register.getCell('A4').value = 'Não altere os títulos. Se não existir marcação, seleccione o estado adequado e deixe as horas em branco.';
-  register.getCell('A4').font = { name: 'Arial', size: 10, italic: true, color: { argb: muted } };
-  register.getCell('A4').alignment = { wrapText: true };
-  register.getRow(4).height = 28;
-  const headerRow = 6;
-  register.getRow(headerRow).height = 38;
-  const registerHeaders = [
-    'Código do colaborador',
-    'Data',
-    'Estado',
-    'Hora de entrada',
-    'Hora de saída',
-    'Horas trabalhadas',
-    'Observações',
-  ];
-  registerHeaders.forEach((header, index) => {
-    const cell = register.getCell(headerRow, index + 1);
-    cell.value = header;
-    cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: brand } };
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-    cell.border = border;
-  });
-
-  const firstDataRow = headerRow + 1;
-  const lastDataRow = firstDataRow + 499;
-  for (let rowNumber = firstDataRow; rowNumber <= lastDataRow; rowNumber += 1) {
-    const row = register.getRow(rowNumber);
-    row.height = 23;
-    for (let column = 1; column <= 7; column += 1) {
-      const cell = row.getCell(column);
-      cell.font = { name: 'Arial', size: 10, color: { argb: ink } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowNumber % 2 ? 'F4FAF8' : 'FFFFFF' } };
-      cell.alignment = { vertical: 'middle' };
-      cell.border = border;
-    }
-    register.getCell(rowNumber, 1).numFmt = '@';
-    register.getCell(rowNumber, 2).numFmt = 'dd/mm/yyyy';
-    register.getCell(rowNumber, 4).numFmt = 'hh:mm';
-    register.getCell(rowNumber, 5).numFmt = 'hh:mm';
-    register.getCell(rowNumber, 6).numFmt = '0.00';
-    register.getCell(rowNumber, 7).alignment = { vertical: 'middle', wrapText: true };
-
-    register.getCell(rowNumber, 2).dataValidation = {
-      type: 'date',
-      operator: 'between',
-      allowBlank: true,
-      formulae: [new Date(2000, 0, 1), new Date(2100, 0, 1)],
-      showErrorMessage: true,
-      errorTitle: 'Data inválida',
-      error: 'Informe uma data válida.',
-    };
-    register.getCell(rowNumber, 3).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ['=EstadosAssiduidade'],
-      showErrorMessage: true,
-      errorTitle: 'Estado inválido',
-      error: 'Escolha um estado da lista.',
-    };
-    register.getCell(rowNumber, 6).dataValidation = {
-      type: 'decimal',
-      operator: 'between',
-      allowBlank: true,
-      formulae: [0, 24],
-      showErrorMessage: true,
-      errorTitle: 'Horas inválidas',
-      error: 'Informe um valor entre 0 e 24.',
-    };
-    if (employees.length > 0) {
-      register.getCell(rowNumber, 1).dataValidation = {
-        type: 'list',
-        allowBlank: true,
-        formulae: ['=CodigosColaborador'],
-        showErrorMessage: true,
-        errorTitle: 'Código inválido',
-        error: 'Escolha um colaborador da aba Colaboradores.',
-      };
-    }
-  }
-  register.views = [{ state: 'frozen', ySplit: headerRow, showGridLines: false }];
-  register.autoFilter = { from: { row: headerRow, column: 1 }, to: { row: headerRow, column: 7 } };
-  register.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 };
-  register.pageSetup.printTitlesRow = `${headerRow}:${headerRow}`;
-
-  const roster = workbook.addWorksheet('Colaboradores', { views: [{ showGridLines: false }] });
-  roster.columns = [{ width: 26 }, { width: 42 }, { width: 30 }];
-  const rosterHeaders = ['Código do colaborador', 'Nome completo', 'Departamento'];
-  rosterHeaders.forEach((value, index) => {
-    const cell = roster.getCell(1, index + 1);
-    cell.value = value;
-    cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: brand } };
-    cell.border = border;
-  });
-  employees.forEach((employee, index) => {
-    const row = roster.getRow(index + 2);
-    row.getCell(1).value = employee.employee_code;
-    row.getCell(2).value = employee.full_name;
-    row.getCell(3).value = employee.department_name ?? '';
-    row.eachCell((cell) => {
-      cell.font = { name: 'Arial', size: 10, color: { argb: ink } };
-      cell.border = border;
-    });
-  });
-  roster.views = [{ state: 'frozen', ySplit: 1, showGridLines: false }];
-  roster.autoFilter = {
-    from: { row: 1, column: 1 },
-    to: { row: Math.max(1, employees.length + 1), column: 3 },
-  };
-
-  const lists = workbook.addWorksheet('Listas', { state: 'veryHidden' });
-  lists.getCell('A1').value = 'Estado';
-  ATTENDANCE_STATUSES.forEach((status, index) => {
-    lists.getCell(index + 2, 1).value = ATTENDANCE_STATUS_LABELS[status];
-  });
-  workbook.definedNames.add(`Listas!$A$2:$A$${ATTENDANCE_STATUSES.length + 1}`, 'EstadosAssiduidade');
-  if (employees.length > 0) {
-    workbook.definedNames.add(`Colaboradores!$A$2:$A$${employees.length + 1}`, 'CodigosColaborador');
-  }
-
-  return Buffer.from(await workbook.xlsx.writeBuffer());
 }
