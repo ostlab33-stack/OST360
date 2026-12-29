@@ -166,6 +166,17 @@ interface ContractImportPreview {
   documentCount: number;
 }
 
+interface AttendanceImportRow {
+  rowNumber: number;
+  employee_code: string;
+  work_date: string;
+  status: AttendanceStatus;
+  check_in?: string;
+  check_out?: string;
+  worked_hours?: number;
+  notes?: string;
+}
+
 const CONTRACT_FILTERS_EMPTY = {
   search: '',
   contractType: '',
@@ -684,7 +695,11 @@ export function PeopleView({
     category: 'normal_50' as 'normal_50' | 'apos_20h_100' | 'excepcional_100',
     reason: '',
   });
-  const [attPreview, setAttPreview] = useState<{ validCount: number; errors: Array<{ rowNumber: number; message: string }> } | null>(null);
+  const [attPreview, setAttPreview] = useState<{
+    validRows: AttendanceImportRow[];
+    errors: Array<{ rowNumber: number; message: string }>;
+  } | null>(null);
+  const [attImportLoading, setAttImportLoading] = useState(false);
 
   // M4
   const [leaveRequests, setLeaveRequests] = useState<Array<{
@@ -815,6 +830,25 @@ export function PeopleView({
       setLoading(false);
     }
   }, [loadContracts, loadEmployees, loadLookups, month]);
+
+  async function commitAttendanceImport() {
+    if (!attPreview || !attPreview.validRows.length || attPreview.errors.length || attImportLoading) return;
+    setAttImportLoading(true);
+    setMessage(null);
+    try {
+      const result = await apiRequest<{ imported: number }>('/api/hr/attendance/import-commit', {
+        method: 'POST',
+        body: JSON.stringify({ rows: attPreview.validRows }),
+      });
+      setAttPreview(null);
+      await loadTab('assiduidade');
+      setMessage({ tone: 'success', text: `${result.imported} marcação(ões) de assiduidade importada(s).` });
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao importar marcações.' });
+    } finally {
+      setAttImportLoading(false);
+    }
+  }
 
   async function previewEmployeeImport(file: File) {
     setEmployeeImportLoading(true);
@@ -2598,31 +2632,120 @@ export function PeopleView({
               )}
 
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                  <Upload className="w-4 h-4 text-brand-700" />
-                  Importar Excel/CSV (incl. exportação manual de ZKTeco)
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                      <Upload className="w-4 h-4 text-brand-700" />
+                      Registo manual por planilha
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">Para empresas sem relógio de ponto. Uma linha por colaborador e dia.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void downloadProtectedFile('/api/hr/attendance/import-template', 'modelo-assiduidade.xlsx').catch((err) => setMessage({
+                      tone: 'error',
+                      text: err instanceof Error ? err.message : 'Não foi possível descarregar o modelo.',
+                    }))}
+                    className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Download className="h-4 w-4" /> Descarregar modelo Excel
+                  </button>
                 </div>
-                <input
-                  type="file"
-                  accept=".xlsx,.csv"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const fd = new FormData();
-                    fd.append('file', file);
-                    try {
-                      const prev = await apiRequest<{ validRows: unknown[]; errors: Array<{ rowNumber: number; message: string }> }>('/api/hr/attendance/import-preview', { method: 'POST', body: fd });
-                      setAttPreview({ validCount: prev.validRows.length, errors: prev.errors });
-                    } catch (err) {
-                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao ler ficheiro.' });
-                    }
-                  }}
-                  className="text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded file:border-0 file:bg-slate-100"
-                />
+                {perms?.can_create && (
+                  <input
+                    type="file"
+                    accept=".xlsx,.csv"
+                    disabled={attImportLoading}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setAttImportLoading(true);
+                      setAttPreview(null);
+                      setMessage(null);
+                      const fd = new FormData();
+                      fd.append('file', file);
+                      try {
+                        const preview = await apiRequest<{
+                          validRows: AttendanceImportRow[];
+                          errors: Array<{ rowNumber: number; message: string }>;
+                        }>('/api/hr/attendance/import-preview', { method: 'POST', body: fd });
+                        setAttPreview(preview);
+                      } catch (err) {
+                        setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao ler ficheiro.' });
+                      } finally {
+                        setAttImportLoading(false);
+                      }
+                    }}
+                    className="text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded file:border-0 file:bg-slate-100 disabled:opacity-50"
+                  />
+                )}
+                <p className="text-xs text-slate-500">A importação valida cada data; períodos fechados e marcações existentes serão indicados na pré-visualização.</p>
+                {attImportLoading && <p role="status" className="text-xs text-slate-600">A validar ou guardar as marcações...</p>}
                 {attPreview && (
-                  <p className="text-xs text-slate-700">
-                    Pré-visualização: {attPreview.validCount} linha(s) válida(s) · {attPreview.errors.length} erro(s).
-                  </p>
+                  <div className="space-y-3">
+                    <p className="text-xs font-medium text-slate-800">
+                      Pré-visualização: {attPreview.validRows.length} linha(s) válida(s) · {attPreview.errors.length} erro(s).
+                    </p>
+                    {attPreview.validRows.length > 0 && (
+                      <div className="max-h-52 overflow-auto rounded-lg border border-slate-200">
+                        <table className="w-full text-left text-xs">
+                          <thead className="sticky top-0 bg-slate-50 text-slate-600">
+                            <tr>
+                              <th className="px-3 py-2">Colaborador</th>
+                              <th className="px-3 py-2">Data</th>
+                              <th className="px-3 py-2">Estado</th>
+                              <th className="px-3 py-2">Entrada / saída</th>
+                              <th className="px-3 py-2 text-right">Horas</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {attPreview.validRows.slice(0, 10).map((row, index) => (
+                              <tr key={`${row.employee_code}-${row.work_date}-${index}`}>
+                                <td className="px-3 py-2 font-medium">{row.employee_code}</td>
+                                <td className="px-3 py-2 font-mono">{formatDateMz(row.work_date)}</td>
+                                <td className="px-3 py-2">{ATTENDANCE_STATUS_LABELS[row.status]}</td>
+                                <td className="px-3 py-2 font-mono">{row.check_in ?? '—'} / {row.check_out ?? '—'}</td>
+                                <td className="px-3 py-2 text-right">{row.worked_hours ?? 'automático'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {attPreview.validRows.length > 10 && (
+                          <p className="border-t border-slate-100 px-3 py-2 text-xs text-slate-500">
+                            A mostrar 10 de {attPreview.validRows.length} registos válidos.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {attPreview.errors.length > 0 && (
+                      <div className="max-h-40 overflow-y-auto rounded-lg border border-red-200 bg-red-50 p-3">
+                        {attPreview.errors.map((error, index) => (
+                          <p key={`${error.rowNumber}-${index}`} className="text-xs text-red-700">
+                            Linha {error.rowNumber}: {error.message}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={!attPreview.validRows.length || attPreview.errors.length > 0 || attImportLoading}
+                        onClick={() => void commitAttendanceImport()}
+                        className="min-h-9 rounded-lg bg-brand-700 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Confirmar importação
+                      </button>
+                      <button
+                        type="button"
+                        disabled={attImportLoading}
+                        onClick={() => setAttPreview(null)}
+                        className="min-h-9 rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
 
