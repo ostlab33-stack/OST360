@@ -39,8 +39,9 @@ export async function runMigrations(): Promise<MigrationRunResult> {
   let appUserExists = false;
   let appUserSafe = false;
 
-  const client = await pool.connect();
+  let client = null;
   try {
+    client = await pool.connect();
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version text PRIMARY KEY,
@@ -110,7 +111,7 @@ export async function runMigrations(): Promise<MigrationRunResult> {
 
     return { applied, skipped, appUserExists, appUserSafe };
   } finally {
-    client.release();
+    client?.release();
     await pool.end();
   }
 }

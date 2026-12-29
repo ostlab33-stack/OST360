@@ -109,7 +109,8 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
               'tax_obligations', 'tax_obligation_items', 'document_templates', 'issued_report_documents',
               'disciplinary_cases', 'terminations', 'job_openings', 'job_applications',
               'performance_goals', 'performance_reviews', 'training_records', 'hr_tasks',
-              'employee_data_update_requests'
+              'employee_data_update_requests',
+              'pos_registers', 'pos_shifts', 'pos_cash_movements'
             )
             AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity)
         `);
@@ -130,7 +131,6 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
   const ready =
     databaseConfigured &&
     neonAuthConfigured &&
-    emailServiceConfigured &&
     encryptionKeyConfigured &&
     databaseReachable &&
     schemaReady &&

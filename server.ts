@@ -16,6 +16,7 @@ import hrRouter from './server/routes/hr.ts';
 import contractsRouter from './server/routes/contracts.ts';
 import payrollRouter from './server/routes/payroll.ts';
 import commercialRouter from './server/routes/commercial.ts';
+import posRouter from './server/routes/pos.ts';
 import financeRouter from './server/routes/finance.ts';
 import taxAndReportsRouter from './server/routes/taxAndReports.ts';
 import hrLifecycleRouter from './server/routes/hrLifecycle.ts';
@@ -154,6 +155,7 @@ export async function createApp({ includeFrontend = true }: { includeFrontend?: 
   app.use('/api', hrRouter);
   app.use('/api', payrollRouter);
   app.use('/api', commercialRouter);
+  app.use('/api', posRouter);
   app.use('/api', financeRouter);
   app.use('/api', taxAndReportsRouter);
   app.use('/api', hrLifecycleRouter);
@@ -183,19 +185,6 @@ export async function createApp({ includeFrontend = true }: { includeFrontend?: 
     });
   }
 
-  if (process.env.MIGRATION_DATABASE_URL?.trim()) {
-    try {
-      const mig = await runMigrations();
-      if (mig.error) {
-        console.error('[MIGRATE] Erro ao aplicar migrações no arranque:', mig.error);
-      } else if (mig.applied.length > 0) {
-        console.log(`[MIGRATE] ${mig.applied.length} migração(ões) aplicada(s) com sucesso.`);
-      }
-    } catch (err) {
-      console.error('[MIGRATE] Falha inesperada no arranque:', err instanceof Error ? err.message : err);
-    }
-  }
-
   return app;
 }
 
@@ -204,6 +193,22 @@ if (!process.env.VERCEL) {
     .then((app) => {
       app.listen(PORT, '0.0.0.0', () => {
         console.log(`OST Business360 server listening on http://localhost:${PORT}`);
+        if (process.env.MIGRATION_DATABASE_URL?.trim()) {
+          void runMigrations()
+            .then((mig) => {
+              if (mig.error) {
+                console.error('[MIGRATE] Erro ao aplicar migrações no arranque:', mig.error);
+              } else if (mig.applied.length > 0) {
+                console.log(`[MIGRATE] ${mig.applied.length} migração(ões) aplicada(s) com sucesso.`);
+              }
+            })
+            .catch((err) => {
+              console.error(
+                '[MIGRATE] Falha inesperada no arranque:',
+                err instanceof Error ? err.message : err
+              );
+            });
+        }
       });
     })
     .catch((err) => {

@@ -485,7 +485,7 @@ export function PayrollView({
           <div className="space-y-6">
             <StateBanner
               tone="info"
-              message="A ligação à contabilidade ainda não está disponível. As folhas fechadas e pagas ficam protegidas; correcções fazem-se por folha de rectificação."
+              message="A ligação automática à Tesouraria e à Contabilidade está activa (requer contas configuradas em Tesouraria e Contabilidade → Ligação ERP). As folhas fechadas e pagas ficam protegidas; correcções fazem-se por folha de rectificação."
             />
 
             {perms?.can_create && (

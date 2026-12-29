@@ -98,6 +98,8 @@ export const supplierSchema = z.object({
 
 export const catalogItemSchema = z.object({
   code: z.string().trim().min(1).max(32),
+  barcode: z.string().trim().max(64).optional().or(z.literal('')).nullable(),
+  category: z.string().trim().max(80).optional().or(z.literal('')).nullable(),
   name: z.string().trim().min(2, 'Descrição obrigatória.').max(160),
   item_kind: z.enum(['produto', 'servico']).default('produto'),
   unit: z.string().trim().min(1).max(16).default('un'),

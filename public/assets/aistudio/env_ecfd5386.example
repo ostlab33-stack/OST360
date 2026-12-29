@@ -1,0 +1,32 @@
+# GEMINI_API_KEY: Required for Gemini AI API calls.
+# AI Studio automatically injects this at runtime from user secrets.
+# Users configure this via the Secrets panel in the AI Studio UI.
+GEMINI_API_KEY="MY_GEMINI_API_KEY"
+
+# APP_URL: The URL where this applet is hosted.
+# AI Studio automatically injects this at runtime with the Cloud Run service URL.
+# Used for self-referential links, OAuth callbacks, and API endpoints.
+APP_URL="MY_APP_URL"
+
+# Neon PostgreSQL (runtime papel app_user: SEM BYPASSRLS e NAO proprietario das tabelas)
+DATABASE_URL=
+
+# Neon PostgreSQL (apenas para scripts de migracao: papel owner)
+MIGRATION_DATABASE_URL=
+
+# Neon Auth (Better Auth) endpoint base da instancia Neon
+NEON_AUTH_BASE_URL=
+
+# Opcional: URL JWKS se diferente de <NEON_AUTH_BASE_URL>/.well-known/jwks.json
+NEON_AUTH_JWKS_URL=
+
+# Chave simetrica de 32 bytes em base64 para cifra AES-256-GCM de dados sensiveis (gerar com: openssl rand -base64 32)
+ENCRYPTION_KEY=
+
+# Resend (webhook Neon Auth: OTP e links de verificacao)
+RESEND_API_KEY=
+RESEND_FROM_EMAIL="OST Business360 <onboarding@resend.dev>"
+CRON_SECRET=
+
+# Origens CORS permitidas separadas por virgula (ex: https://app.exemplo.co.mz)
+ALLOWED_ORIGINS=
