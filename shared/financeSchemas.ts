@@ -67,6 +67,7 @@ export const chartAccountSchema = z.object({
 
 export const journalLineInputSchema = z.object({
   account_id: z.string().uuid(),
+  cost_center_id: z.string().uuid().optional().nullable(),
   description: z.string().trim().max(240).optional().nullable(),
   debit: z.number().min(0).max(1_000_000_000).default(0),
   credit: z.number().min(0).max(1_000_000_000).default(0),
@@ -102,3 +103,27 @@ export const disposeAssetSchema = z.object({
   sale_proceeds: z.number().min(0).max(1_000_000_000).default(0),
   notes: z.string().trim().max(300).optional().nullable(),
 });
+
+export const updateTreasuryAccountSchema = z.object({
+  code: z.string().trim().min(1).max(24).optional(),
+  name: z.string().trim().min(2).max(120).optional(),
+  account_type: z.enum(TREASURY_ACCOUNT_TYPES).optional(),
+  is_active: z.boolean().optional(),
+});
+
+export const updateChartAccountSchema = z.object({
+  name: z.string().trim().min(2).max(160).optional(),
+  account_class: z.enum(ACCOUNT_CLASSES).optional(),
+  parent_code: z.string().trim().max(32).optional().nullable(),
+  is_postable: z.boolean().optional(),
+  is_active: z.boolean().optional(),
+});
+
+export const updateFixedAssetSchema = z.object({
+  name: z.string().trim().min(2).max(160).optional(),
+  category: z.string().trim().min(2).max(80).optional(),
+  residual_value: z.number().min(0).max(1_000_000_000).optional(),
+  useful_life_months: z.number().int().min(1).max(600).optional(),
+  notes: z.string().trim().max(300).optional().nullable(),
+});
+

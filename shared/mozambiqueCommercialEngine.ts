@@ -255,5 +255,6 @@ export function calculateAgingBucket(dueDateIso: string, referenceDateIso: strin
 }
 
 export function formatSequenceNumber(docType: SalesDocType, year: number, seq: number): string {
-  return `${SALES_DOC_PREFIX[docType]} ${year}/${String(seq).padStart(5, '0')}`;
+  const prefix = SALES_DOC_PREFIX[docType] ?? 'DOC';
+  return `${prefix} ${year}/${String(seq).padStart(5, '0')}`;
 }

@@ -3,12 +3,14 @@ import { Calculator, Copy, Download, Shield, Upload } from 'lucide-react';
 import {
   ISPC_ACTIVITY_LABELS,
   LEGAL_RULE_LABELS,
+  MODULE_KEYS,
   MOZAMBIQUE_PROVINCES,
   ROLE_LABELS,
   USER_ROLES,
   type AccountingStandard,
   type IspcActivityType,
   type LegalRuleCode,
+  type ModuleKey,
   type TaxRegime,
   type UserRole,
 } from '../../shared/constants.ts';
@@ -56,6 +58,24 @@ const TABS: Array<{ key: SettingsTab; label: string }> = [
   { key: 'seguranca', label: 'Segurança' },
 ];
 
+const MODULE_LABELS: Record<ModuleKey, string> = {
+  inicio: 'Visão geral',
+  pessoas: 'Pessoas',
+  salarios: 'Salários',
+  pos: 'POS (Balcão)',
+  vendas: 'Vendas',
+  compras: 'Compras e Stock',
+  dinheiro: 'Tesouraria',
+  contabilidade: 'Contabilidade',
+  impostos: 'Fiscalidade',
+  relatorios: 'Relatórios',
+  definicoes: 'Definições',
+  tabelas_legais: 'Tabelas legais',
+  utilizadores: 'Utilizadores',
+  auditoria: 'Auditoria',
+  exportacoes: 'Exportações',
+};
+
 export function SettingsView({
   session,
   activeTab,
@@ -87,10 +107,17 @@ export function SettingsView({
 
   // Estados de formularios
   const [estForm, setEstForm] = useState({ code: '', name: '', address: '', province: 'Maputo Cidade' });
+  const [editingEstId, setEditingEstId] = useState<string | null>(null);
   const [bankForm, setBankForm] = useState({ bank_name: '', account_type: 'banco', currency: 'MZN', account_number: '', nib: '', iban: '' });
+  const [editingBankId, setEditingBankId] = useState<string | null>(null);
+  const [selectedPermRole, setSelectedPermRole] = useState<UserRole>('rh');
+  const [savingPerms, setSavingPerms] = useState(false);
   const [deptForm, setDeptForm] = useState({ code: '', name: '' });
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
   const [titleForm, setTitleForm] = useState({ code: '', name: '', category_level: '' });
+  const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
   const [ccForm, setCcForm] = useState({ code: '', name: '' });
+  const [editingCcId, setEditingCcId] = useState<string | null>(null);
   const [importTarget, setImportTarget] = useState<'departments' | 'job_titles' | 'cost_centers'>('departments');
   const [importPreview, setImportPreview] = useState<{
     validRows: Array<{ rowNumber: number; code: string; name: string; category_level?: string }>;
@@ -110,7 +137,7 @@ export function SettingsView({
     rule_code: 'min_wage' as LegalRuleCode,
     name: '',
     legal_source: '',
-    effective_from: '2026-04-01',
+    effective_from: new Date().toISOString().slice(0, 10),
     sector_code: 'servicos',
     sector_name: 'Serviços',
     subsector_code: '',
@@ -125,6 +152,7 @@ export function SettingsView({
   // MFA
   const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauthUrl: string } | null>(null);
   const [mfaCode, setMfaCode] = useState('');
+  const [mfaDisableCode, setMfaDisableCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
 
   const perms = session.permissions;
@@ -197,6 +225,7 @@ export function SettingsView({
           incorporation_date: company.incorporation_date ?? '',
           tax_regime: company.tax_regime,
           ispc_activity_type: company.tax_regime === 'ispc' ? company.ispc_activity_type : null,
+          ispc_start_date: company.tax_regime === 'ispc' ? (company.ispc_start_date ?? '') : null,
           accounting_standard: company.accounting_standard,
         }),
       });
@@ -386,19 +415,60 @@ export function SettingsView({
                   </select>
                 </label>
                 {company.tax_regime === 'ispc' && (
-                  <label className="block text-xs font-medium text-slate-700 md:col-span-2">
-                    Tipo de actividade ISPC
-                    <select
-                      value={company.ispc_activity_type ?? 'comercio_industria_agraria'}
-                      onChange={(e) => setCompany({ ...company, ispc_activity_type: e.target.value as IspcActivityType })}
-                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[42px]"
-                    >
-                      {Object.entries(ISPC_ACTIVITY_LABELS).map(([k, v]) => (
-                        <option key={k} value={k}>{v}</option>
-                      ))}
-                    </select>
-                  </label>
+                  <>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Tipo de actividade ISPC
+                      <select
+                        value={company.ispc_activity_type ?? 'comercio_industria_agraria'}
+                        onChange={(e) => setCompany({ ...company, ispc_activity_type: e.target.value as IspcActivityType })}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[42px]"
+                      >
+                        {Object.entries(ISPC_ACTIVITY_LABELS).map(([k, v]) => (
+                          <option key={k} value={k}>{v}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Data de início no regime ISPC
+                      <input
+                        type="date"
+                        value={company.ispc_start_date ? String(company.ispc_start_date).slice(0, 10) : ''}
+                        onChange={(e) => setCompany({ ...company, ispc_start_date: e.target.value || null })}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[42px]"
+                      />
+                    </label>
+                  </>
                 )}
+                <label className="block text-xs font-medium text-slate-700">
+                  Sector de actividade
+                  <input
+                    required
+                    value={company.sector_code}
+                    onChange={(e) => setCompany({ ...company, sector_code: e.target.value })}
+                    placeholder="Ex.: servicos, comercio, industria"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[42px]"
+                  />
+                </label>
+                <label className="block text-xs font-medium text-slate-700">
+                  Telefone da empresa
+                  <input
+                    type="tel"
+                    value={company.phone ?? ''}
+                    onChange={(e) => setCompany({ ...company, phone: e.target.value })}
+                    placeholder="+258 84 000 0000"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono min-h-[42px]"
+                  />
+                </label>
+                <label className="block text-xs font-medium text-slate-700">
+                  E-mail institucional
+                  <input
+                    type="email"
+                    value={company.email ?? ''}
+                    onChange={(e) => setCompany({ ...company, email: e.target.value })}
+                    placeholder="geral@empresa.co.mz"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[42px]"
+                  />
+                </label>
                 <label className="block text-xs font-medium text-slate-700">
                   Província
                   <select
@@ -455,17 +525,23 @@ export function SettingsView({
                 title="Estabelecimentos"
                 subtitle="Necessário para empresas com vários pontos de venda (declaração IVA por estabelecimento)."
               />
-              {perms?.definicoes.can_create && (
+              {(perms?.definicoes.can_create || editingEstId) && (
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
                     try {
-                      await apiRequest('/api/establishments', { method: 'POST', body: JSON.stringify(estForm) });
+                      if (editingEstId) {
+                        await apiRequest(`/api/establishments/${editingEstId}`, { method: 'PATCH', body: JSON.stringify(estForm) });
+                        setMessage({ tone: 'success', text: 'Estabelecimento actualizado.' });
+                      } else {
+                        await apiRequest('/api/establishments', { method: 'POST', body: JSON.stringify(estForm) });
+                        setMessage({ tone: 'success', text: 'Estabelecimento criado.' });
+                      }
+                      setEditingEstId(null);
                       setEstForm({ code: '', name: '', address: '', province: 'Maputo Cidade' });
-                      setMessage({ tone: 'success', text: 'Estabelecimento criado.' });
                       void loadTab('estabelecimentos');
                     } catch (err) {
-                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao criar.' });
+                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao guardar.' });
                     }
                   }}
                   className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 md:grid-cols-5 gap-3 items-end"
@@ -488,7 +564,23 @@ export function SettingsView({
                     Endereço
                     <input value={estForm.address} onChange={(e) => setEstForm({ ...estForm, address: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]" />
                   </label>
-                  <button type="submit" className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">Adicionar</button>
+                  <div className="flex gap-2">
+                    <button type="submit" className="flex-1 px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">
+                      {editingEstId ? 'Guardar' : 'Adicionar'}
+                    </button>
+                    {editingEstId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingEstId(null);
+                          setEstForm({ code: '', name: '', address: '', province: 'Maputo Cidade' });
+                        }}
+                        className="px-3 py-2 text-xs border border-slate-300 rounded-lg min-h-[40px]"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
                 </form>
               )}
               {establishments.length === 0 ? (
@@ -497,15 +589,59 @@ export function SettingsView({
                 <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
                   <table className="w-full text-sm text-left">
                     <thead className="bg-slate-50 text-xs text-slate-600 border-b border-slate-200">
-                      <tr><th className="px-4 py-2.5">Código</th><th className="px-4 py-2.5">Nome</th><th className="px-4 py-2.5">Província</th><th className="px-4 py-2.5">Tipo</th></tr>
+                      <tr>
+                        <th className="px-4 py-2.5">Código</th>
+                        <th className="px-4 py-2.5">Nome</th>
+                        <th className="px-4 py-2.5">Província</th>
+                        <th className="px-4 py-2.5">Tipo</th>
+                        <th className="px-4 py-2.5">Estado</th>
+                        {perms?.definicoes.can_edit && <th className="px-4 py-2.5 text-right">Acções</th>}
+                      </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {establishments.map((est) => (
-                        <tr key={est.id}>
+                        <tr key={est.id} className={!est.is_active ? 'opacity-60' : ''}>
                           <td className="px-4 py-2.5 font-mono text-xs">{est.code}</td>
                           <td className="px-4 py-2.5 font-medium">{est.name}</td>
                           <td className="px-4 py-2.5 text-slate-600">{est.province ?? '—'}</td>
                           <td className="px-4 py-2.5 text-xs text-slate-600">{est.is_headquarters ? 'Sede' : 'Sucursal'}</td>
+                          <td className="px-4 py-2.5 text-xs">{est.is_active ? 'Activo' : 'Inactivo'}</td>
+                          {perms?.definicoes.can_edit && (
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingEstId(est.id);
+                                  setEstForm({
+                                    code: est.code,
+                                    name: est.name,
+                                    address: est.address ?? '',
+                                    province: est.province ?? 'Maputo Cidade',
+                                  });
+                                }}
+                                className="font-medium text-brand-700 hover:underline"
+                              >
+                                Editar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiRequest(`/api/establishments/${est.id}`, {
+                                      method: 'PATCH',
+                                      body: JSON.stringify({ is_active: !est.is_active }),
+                                    });
+                                    void loadTab('estabelecimentos');
+                                  } catch (err) {
+                                    setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar.' });
+                                  }
+                                }}
+                                className="text-slate-600 hover:underline"
+                              >
+                                {est.is_active ? 'Desactivar' : 'Reactivar'}
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -522,14 +658,28 @@ export function SettingsView({
                 title="Contas bancárias e carteiras móveis"
                 subtitle="Os números completos, NIB e IBAN são protegidos."
               />
-              {perms?.definicoes.can_create && (
+              {(perms?.definicoes.can_create || editingBankId) && (
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
                     try {
-                      await apiRequest('/api/bank-accounts', { method: 'POST', body: JSON.stringify(bankForm) });
+                      if (editingBankId) {
+                        const payload: Record<string, unknown> = {
+                          bank_name: bankForm.bank_name,
+                          account_type: bankForm.account_type,
+                          currency: bankForm.currency,
+                        };
+                        if (bankForm.account_number.trim()) payload.account_number = bankForm.account_number.trim();
+                        if (bankForm.nib.trim()) payload.nib = bankForm.nib.trim();
+                        if (bankForm.iban.trim()) payload.iban = bankForm.iban.trim();
+                        await apiRequest(`/api/bank-accounts/${editingBankId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+                        setMessage({ tone: 'success', text: 'Conta actualizada.' });
+                      } else {
+                        await apiRequest('/api/bank-accounts', { method: 'POST', body: JSON.stringify(bankForm) });
+                        setMessage({ tone: 'success', text: 'Conta cifrada e gravada.' });
+                      }
+                      setEditingBankId(null);
                       setBankForm({ bank_name: '', account_type: 'banco', currency: 'MZN', account_number: '', nib: '', iban: '' });
-                      setMessage({ tone: 'success', text: 'Conta cifrada e gravada.' });
                       void loadTab('bancos');
                     } catch (err) {
                       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao gravar conta.' });
@@ -549,8 +699,8 @@ export function SettingsView({
                     </select>
                   </label>
                   <label className="text-xs font-medium text-slate-700">
-                    Número de conta / telefone
-                    <input required value={bankForm.account_number} onChange={(e) => setBankForm({ ...bankForm, account_number: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono min-h-[40px]" />
+                    {editingBankId ? 'Novo n.º conta (opcional)' : 'Número de conta / telefone'}
+                    <input required={!editingBankId} value={bankForm.account_number} onChange={(e) => setBankForm({ ...bankForm, account_number: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono min-h-[40px]" />
                   </label>
                   <label className="text-xs font-medium text-slate-700">
                     NIB (opcional)
@@ -560,7 +710,23 @@ export function SettingsView({
                     IBAN (opcional)
                     <input value={bankForm.iban} onChange={(e) => setBankForm({ ...bankForm, iban: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono min-h-[40px]" />
                   </label>
-                  <button type="submit" className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">Registar conta</button>
+                  <div className="flex gap-2">
+                    <button type="submit" className="flex-1 px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]">
+                      {editingBankId ? 'Guardar alterações' : 'Registar conta'}
+                    </button>
+                    {editingBankId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingBankId(null);
+                          setBankForm({ bank_name: '', account_type: 'banco', currency: 'MZN', account_number: '', nib: '', iban: '' });
+                        }}
+                        className="px-3 py-2 text-xs border border-slate-300 rounded-lg min-h-[40px]"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
                 </form>
               )}
               {banks.length === 0 ? (
@@ -569,15 +735,61 @@ export function SettingsView({
                 <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
                   <table className="w-full text-sm text-left">
                     <thead className="bg-slate-50 text-xs text-slate-600 border-b border-slate-200">
-                      <tr><th className="px-4 py-2.5">Instituição</th><th className="px-4 py-2.5">Tipo</th><th className="px-4 py-2.5">Moeda</th><th className="px-4 py-2.5 text-right">Conta (mascarada)</th></tr>
+                      <tr>
+                        <th className="px-4 py-2.5">Instituição</th>
+                        <th className="px-4 py-2.5">Tipo</th>
+                        <th className="px-4 py-2.5">Moeda</th>
+                        <th className="px-4 py-2.5 text-right">Conta (mascarada)</th>
+                        <th className="px-4 py-2.5">Estado</th>
+                        {perms?.definicoes.can_edit && <th className="px-4 py-2.5 text-right">Acções</th>}
+                      </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {banks.map((b) => (
-                        <tr key={b.id}>
+                        <tr key={b.id} className={!b.is_active ? 'opacity-60' : ''}>
                           <td className="px-4 py-2.5 font-medium">{b.bank_name}</td>
                           <td className="px-4 py-2.5 text-slate-600">{b.account_type === 'banco' ? 'Banco' : 'Carteira móvel'}</td>
                           <td className="px-4 py-2.5 font-mono text-xs">{b.currency}</td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums">••••{b.account_last4}</td>
+                          <td className="px-4 py-2.5 text-xs">{b.is_active ? 'Activa' : 'Inactiva'}</td>
+                          {perms?.definicoes.can_edit && (
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingBankId(b.id);
+                                  setBankForm({
+                                    bank_name: b.bank_name,
+                                    account_type: b.account_type,
+                                    currency: b.currency,
+                                    account_number: '',
+                                    nib: '',
+                                    iban: '',
+                                  });
+                                }}
+                                className="font-medium text-brand-700 hover:underline"
+                              >
+                                Editar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiRequest(`/api/bank-accounts/${b.id}`, {
+                                      method: 'PATCH',
+                                      body: JSON.stringify({ is_active: !b.is_active }),
+                                    });
+                                    void loadTab('bancos');
+                                  } catch (err) {
+                                    setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar.' });
+                                  }
+                                }}
+                                className="text-slate-600 hover:underline"
+                              >
+                                {b.is_active ? 'Desactivar' : 'Reactivar'}
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -651,24 +863,82 @@ export function SettingsView({
                 {/* Departamentos */}
                 <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">Departamentos ({departments.length})</h3>
-                  {perms?.definicoes.can_create && (
+                  {(perms?.definicoes.can_create || editingDeptId) && (
                     <form
                       onSubmit={async (e) => {
                         e.preventDefault();
-                        await apiRequest('/api/departments', { method: 'POST', body: JSON.stringify(deptForm) });
-                        setDeptForm({ code: '', name: '' });
-                        void loadTab('estrutura');
+                        try {
+                          if (editingDeptId) {
+                            await apiRequest(`/api/departments/${editingDeptId}`, { method: 'PATCH', body: JSON.stringify(deptForm) });
+                            setMessage({ tone: 'success', text: 'Departamento actualizado.' });
+                          } else {
+                            await apiRequest('/api/departments', { method: 'POST', body: JSON.stringify(deptForm) });
+                            setMessage({ tone: 'success', text: 'Departamento criado.' });
+                          }
+                          setEditingDeptId(null);
+                          setDeptForm({ code: '', name: '' });
+                          void loadTab('estrutura');
+                        } catch (err) {
+                          setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao guardar departamento.' });
+                        }
                       }}
                       className="flex gap-2"
                     >
                       <input required placeholder="Cód." value={deptForm.code} onChange={(e) => setDeptForm({ ...deptForm, code: e.target.value })} className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs min-h-[38px]" />
                       <input required placeholder="Nome" value={deptForm.name} onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })} className="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs min-h-[38px]" />
-                      <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[38px]">+</button>
+                      <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[38px]">
+                        {editingDeptId ? '✓' : '+'}
+                      </button>
+                      {editingDeptId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDeptId(null);
+                            setDeptForm({ code: '', name: '' });
+                          }}
+                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg min-h-[38px]"
+                        >
+                          ×
+                        </button>
+                      )}
                     </form>
                   )}
                   <ul className="divide-y divide-slate-100 text-xs">
                     {departments.length === 0 ? <li className="text-slate-500 py-2">Sem registos.</li> : departments.map((d) => (
-                      <li key={d.id} className="py-2 flex justify-between gap-2"><span className="font-medium text-slate-900">{d.name}</span><span className="font-mono text-slate-500">{d.code}</span></li>
+                      <li key={d.id} className={`py-2 flex items-center justify-between gap-2 ${!d.is_active ? 'opacity-60' : ''}`}>
+                        <div className="min-w-0">
+                          <span className="font-medium text-slate-900">{d.name}</span>{' '}
+                          <span className="font-mono text-slate-500">({d.code})</span>
+                        </div>
+                        {perms?.definicoes.can_edit && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDeptId(d.id);
+                                setDeptForm({ code: d.code, name: d.name });
+                              }}
+                              className="text-brand-700 font-medium hover:underline"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await apiRequest(`/api/departments/${d.id}`, { method: 'PATCH', body: JSON.stringify({ is_active: !d.is_active }) });
+                                  void loadTab('estrutura');
+                                } catch (err) {
+                                  setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar departamento.' });
+                                }
+                              }}
+                              className="text-slate-600 hover:underline"
+                            >
+                              {d.is_active ? 'Desactivar' : 'Reactivar'}
+                            </button>
+                          </div>
+                        )}
+                      </li>
                     ))}
                   </ul>
                 </section>
@@ -676,24 +946,82 @@ export function SettingsView({
                 {/* Cargos */}
                 <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">Cargos ({jobTitles.length})</h3>
-                  {perms?.definicoes.can_create && (
+                  {(perms?.definicoes.can_create || editingTitleId) && (
                     <form
                       onSubmit={async (e) => {
                         e.preventDefault();
-                        await apiRequest('/api/job-titles', { method: 'POST', body: JSON.stringify(titleForm) });
-                        setTitleForm({ code: '', name: '', category_level: '' });
-                        void loadTab('estrutura');
+                        try {
+                          if (editingTitleId) {
+                            await apiRequest(`/api/job-titles/${editingTitleId}`, { method: 'PATCH', body: JSON.stringify(titleForm) });
+                            setMessage({ tone: 'success', text: 'Cargo actualizado.' });
+                          } else {
+                            await apiRequest('/api/job-titles', { method: 'POST', body: JSON.stringify(titleForm) });
+                            setMessage({ tone: 'success', text: 'Cargo criado.' });
+                          }
+                          setEditingTitleId(null);
+                          setTitleForm({ code: '', name: '', category_level: '' });
+                          void loadTab('estrutura');
+                        } catch (err) {
+                          setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao guardar cargo.' });
+                        }
                       }}
                       className="flex gap-2"
                     >
                       <input required placeholder="Cód." value={titleForm.code} onChange={(e) => setTitleForm({ ...titleForm, code: e.target.value })} className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs min-h-[38px]" />
                       <input required placeholder="Nome" value={titleForm.name} onChange={(e) => setTitleForm({ ...titleForm, name: e.target.value })} className="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs min-h-[38px]" />
-                      <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[38px]">+</button>
+                      <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[38px]">
+                        {editingTitleId ? '✓' : '+'}
+                      </button>
+                      {editingTitleId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingTitleId(null);
+                            setTitleForm({ code: '', name: '', category_level: '' });
+                          }}
+                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg min-h-[38px]"
+                        >
+                          ×
+                        </button>
+                      )}
                     </form>
                   )}
                   <ul className="divide-y divide-slate-100 text-xs">
                     {jobTitles.length === 0 ? <li className="text-slate-500 py-2">Sem registos.</li> : jobTitles.map((d) => (
-                      <li key={d.id} className="py-2 flex justify-between gap-2"><span className="font-medium text-slate-900">{d.name}</span><span className="font-mono text-slate-500">{d.code}</span></li>
+                      <li key={d.id} className={`py-2 flex items-center justify-between gap-2 ${!d.is_active ? 'opacity-60' : ''}`}>
+                        <div className="min-w-0">
+                          <span className="font-medium text-slate-900">{d.name}</span>{' '}
+                          <span className="font-mono text-slate-500">({d.code})</span>
+                        </div>
+                        {perms?.definicoes.can_edit && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTitleId(d.id);
+                                setTitleForm({ code: d.code, name: d.name, category_level: d.category_level ?? '' });
+                              }}
+                              className="text-brand-700 font-medium hover:underline"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await apiRequest(`/api/job-titles/${d.id}`, { method: 'PATCH', body: JSON.stringify({ is_active: !d.is_active }) });
+                                  void loadTab('estrutura');
+                                } catch (err) {
+                                  setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar cargo.' });
+                                }
+                              }}
+                              className="text-slate-600 hover:underline"
+                            >
+                              {d.is_active ? 'Desactivar' : 'Reactivar'}
+                            </button>
+                          </div>
+                        )}
+                      </li>
                     ))}
                   </ul>
                 </section>
@@ -701,24 +1029,82 @@ export function SettingsView({
                 {/* Centros de custo */}
                 <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">Centros de custo ({costCenters.length})</h3>
-                  {perms?.definicoes.can_create && (
+                  {(perms?.definicoes.can_create || editingCcId) && (
                     <form
                       onSubmit={async (e) => {
                         e.preventDefault();
-                        await apiRequest('/api/cost-centers', { method: 'POST', body: JSON.stringify(ccForm) });
-                        setCcForm({ code: '', name: '' });
-                        void loadTab('estrutura');
+                        try {
+                          if (editingCcId) {
+                            await apiRequest(`/api/cost-centers/${editingCcId}`, { method: 'PATCH', body: JSON.stringify(ccForm) });
+                            setMessage({ tone: 'success', text: 'Centro de custo actualizado.' });
+                          } else {
+                            await apiRequest('/api/cost-centers', { method: 'POST', body: JSON.stringify(ccForm) });
+                            setMessage({ tone: 'success', text: 'Centro de custo criado.' });
+                          }
+                          setEditingCcId(null);
+                          setCcForm({ code: '', name: '' });
+                          void loadTab('estrutura');
+                        } catch (err) {
+                          setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao guardar centro de custo.' });
+                        }
                       }}
                       className="flex gap-2"
                     >
                       <input required placeholder="Cód." value={ccForm.code} onChange={(e) => setCcForm({ ...ccForm, code: e.target.value })} className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs min-h-[38px]" />
                       <input required placeholder="Nome" value={ccForm.name} onChange={(e) => setCcForm({ ...ccForm, name: e.target.value })} className="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs min-h-[38px]" />
-                      <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[38px]">+</button>
+                      <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[38px]">
+                        {editingCcId ? '✓' : '+'}
+                      </button>
+                      {editingCcId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCcId(null);
+                            setCcForm({ code: '', name: '' });
+                          }}
+                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg min-h-[38px]"
+                        >
+                          ×
+                        </button>
+                      )}
                     </form>
                   )}
                   <ul className="divide-y divide-slate-100 text-xs">
                     {costCenters.length === 0 ? <li className="text-slate-500 py-2">Sem registos.</li> : costCenters.map((d) => (
-                      <li key={d.id} className="py-2 flex justify-between gap-2"><span className="font-medium text-slate-900">{d.name}</span><span className="font-mono text-slate-500">{d.code}</span></li>
+                      <li key={d.id} className={`py-2 flex items-center justify-between gap-2 ${!d.is_active ? 'opacity-60' : ''}`}>
+                        <div className="min-w-0">
+                          <span className="font-medium text-slate-900">{d.name}</span>{' '}
+                          <span className="font-mono text-slate-500">({d.code})</span>
+                        </div>
+                        {perms?.definicoes.can_edit && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCcId(d.id);
+                                setCcForm({ code: d.code, name: d.name });
+                              }}
+                              className="text-brand-700 font-medium hover:underline"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await apiRequest(`/api/cost-centers/${d.id}`, { method: 'PATCH', body: JSON.stringify({ is_active: !d.is_active }) });
+                                  void loadTab('estrutura');
+                                } catch (err) {
+                                  setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar centro de custo.' });
+                                }
+                              }}
+                              className="text-slate-600 hover:underline"
+                            >
+                              {d.is_active ? 'Desactivar' : 'Reactivar'}
+                            </button>
+                          </div>
+                        )}
+                      </li>
                     ))}
                   </ul>
                 </section>
@@ -800,8 +1186,13 @@ export function SettingsView({
                               <select
                                 value={m.role}
                                 onChange={async (e) => {
-                                  await apiRequest(`/api/users/${m.id}`, { method: 'PATCH', body: JSON.stringify({ role: e.target.value }) });
-                                  void loadTab('utilizadores');
+                                  try {
+                                    await apiRequest(`/api/users/${m.id}`, { method: 'PATCH', body: JSON.stringify({ role: e.target.value }) });
+                                    setMessage({ tone: 'success', text: 'Perfil do utilizador actualizado.' });
+                                    void loadTab('utilizadores');
+                                  } catch (err) {
+                                    setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao alterar perfil.' });
+                                  }
                                 }}
                                 className="rounded border border-slate-300 px-2 py-1 text-xs"
                               >
@@ -816,11 +1207,16 @@ export function SettingsView({
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  await apiRequest(`/api/users/${m.id}`, {
-                                    method: 'PATCH',
-                                    body: JSON.stringify({ status: m.status === 'active' ? 'suspended' : 'active' }),
-                                  });
-                                  void loadTab('utilizadores');
+                                  try {
+                                    await apiRequest(`/api/users/${m.id}`, {
+                                      method: 'PATCH',
+                                      body: JSON.stringify({ status: m.status === 'active' ? 'suspended' : 'active' }),
+                                    });
+                                    setMessage({ tone: 'success', text: m.status === 'active' ? 'Utilizador suspenso.' : 'Utilizador reactivado.' });
+                                    void loadTab('utilizadores');
+                                  } catch (err) {
+                                    setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar estado.' });
+                                  }
                                 }}
                                 className="text-xs font-medium text-brand-700 hover:underline"
                               >
@@ -849,8 +1245,13 @@ export function SettingsView({
                             <button
                               type="button"
                               onClick={async () => {
-                                await apiRequest(`/api/users/invitations/${inv.id}`, { method: 'DELETE' });
-                                void loadTab('utilizadores');
+                                try {
+                                  await apiRequest(`/api/users/invitations/${inv.id}`, { method: 'DELETE' });
+                                  setMessage({ tone: 'success', text: 'Convite revogado.' });
+                                  void loadTab('utilizadores');
+                                } catch (err) {
+                                  setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao revogar convite.' });
+                                }
                               }}
                               className="text-red-700 hover:underline font-medium"
                             >
@@ -864,12 +1265,139 @@ export function SettingsView({
                 </div>
               )}
 
-              {permRows.length > 0 && (
-                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                  <p className="text-sm font-semibold text-slate-900">Resumo de permissões (perfil RH / Contabilista / Supervisor / Colaborador)</p>
-                  <p className="text-xs text-slate-600">As permissões são verificadas sempre que utiliza a aplicação.</p>
-                </div>
-              )}
+              {permRows.length > 0 && (() => {
+                const isAdmin = session.membership?.role === 'admin';
+                const roleRows = MODULE_KEYS.map((mk) =>
+                  permRows.find((r) => r.role === selectedPermRole && r.module_key === mk) ?? {
+                    role: selectedPermRole,
+                    module_key: mk,
+                    can_view: false,
+                    can_create: false,
+                    can_edit: false,
+                    can_approve: false,
+                    can_export: false,
+                  }
+                );
+                const togglePerm = (
+                  mk: ModuleKey,
+                  field: 'can_view' | 'can_create' | 'can_edit' | 'can_approve' | 'can_export'
+                ) => {
+                  setPermRows((prev) =>
+                    prev.map((row) =>
+                      row.role === selectedPermRole && row.module_key === mk
+                        ? { ...row, [field]: !row[field] }
+                        : row
+                    )
+                  );
+                };
+                return (
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900">Matriz de permissões por perfil</p>
+                        <p className="mt-0.5 text-xs text-slate-600">
+                          {isAdmin
+                            ? 'Defina o acesso de cada perfil por módulo. As permissões de Admin sobre Utilizadores e Definições permanecem protegidas.'
+                            : 'Apenas o Admin da empresa pode alterar a matriz de permissões.'}
+                        </p>
+                      </div>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          disabled={savingPerms}
+                          onClick={async () => {
+                            setSavingPerms(true);
+                            setMessage(null);
+                            try {
+                              const payload = permRows.filter((r) => r.role === selectedPermRole);
+                              await apiRequest('/api/permissions', {
+                                method: 'PUT',
+                                body: JSON.stringify({ permissions: payload }),
+                              });
+                              setMessage({
+                                tone: 'success',
+                                text: `Permissões do perfil ${ROLE_LABELS[selectedPermRole]} gravadas e auditadas.`,
+                              });
+                              void loadTab('utilizadores');
+                            } catch (err) {
+                              setMessage({
+                                tone: 'error',
+                                text: err instanceof Error ? err.message : 'Erro ao guardar permissões.',
+                              });
+                            } finally {
+                              setSavingPerms(false);
+                            }
+                          }}
+                          className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 disabled:opacity-60 whitespace-nowrap min-h-[38px]"
+                        >
+                          {savingPerms ? 'A guardar...' : `Guardar (${ROLE_LABELS[selectedPermRole]})`}
+                        </button>
+                      )}
+                    </div>
+                    <div className="px-5 pt-3 flex flex-wrap gap-1 border-b border-slate-200 bg-slate-50/50">
+                      {USER_ROLES.map((role) => (
+                        <button
+                          key={role}
+                          type="button"
+                          onClick={() => setSelectedPermRole(role)}
+                          className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors ${
+                            selectedPermRole === role
+                              ? 'border-brand-700 text-brand-800'
+                              : 'border-transparent text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {ROLE_LABELS[role]}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                          <tr>
+                            <th className="px-4 py-2.5 font-semibold">Módulo</th>
+                            <th className="px-3 py-2.5 text-center font-semibold">Ver</th>
+                            <th className="px-3 py-2.5 text-center font-semibold">Criar</th>
+                            <th className="px-3 py-2.5 text-center font-semibold">Editar</th>
+                            <th className="px-3 py-2.5 text-center font-semibold">Aprovar</th>
+                            <th className="px-3 py-2.5 text-center font-semibold">Exportar</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {roleRows.map((row) => {
+                            const locked =
+                              !isAdmin ||
+                              (selectedPermRole === 'admin' &&
+                                (row.module_key === 'utilizadores' || row.module_key === 'definicoes'));
+                            return (
+                              <tr key={`${row.role}-${row.module_key}`} className="hover:bg-slate-50">
+                                <td className="px-4 py-2.5 font-medium text-slate-900">
+                                  {MODULE_LABELS[row.module_key] ?? row.module_key}
+                                  {selectedPermRole === 'admin' &&
+                                    (row.module_key === 'utilizadores' || row.module_key === 'definicoes') && (
+                                      <span className="ml-2 text-[10px] text-slate-500">(protegido)</span>
+                                    )}
+                                </td>
+                                {(['can_view', 'can_create', 'can_edit', 'can_approve', 'can_export'] as const).map((field) => (
+                                  <td key={field} className="px-3 py-2.5 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={row[field]}
+                                      disabled={locked}
+                                      onChange={() => togglePerm(row.module_key, field)}
+                                      aria-label={`${MODULE_LABELS[row.module_key] ?? row.module_key} - ${field}`}
+                                      className="h-4 w-4 accent-brand-700 disabled:opacity-50"
+                                    />
+                                  </td>
+                                ))}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1190,13 +1718,50 @@ export function SettingsView({
                   <button
                     type="button"
                     onClick={async () => {
-                      const res = await apiRequest<{ secret: string; otpauthUrl: string }>('/api/mfa/setup', { method: 'POST' });
-                      setMfaSetup(res);
+                      try {
+                        const res = await apiRequest<{ secret: string; otpauthUrl: string }>('/api/mfa/setup', { method: 'POST' });
+                        setMfaSetup(res);
+                      } catch (err) {
+                        setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao iniciar configuração de MFA.' });
+                      }
                     }}
                     className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[38px]"
                   >
                     Configurar MFA
                   </button>
+                )}
+
+                {session.membership?.mfa_enabled && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      try {
+                        await apiRequest('/api/mfa/disable', { method: 'POST', body: JSON.stringify({ code: mfaDisableCode }) });
+                        setMfaDisableCode('');
+                        setRecoveryCodes(null);
+                        onCompanyUpdated();
+                        setMessage({ tone: 'success', text: 'MFA desactivado na sua conta.' });
+                      } catch (err) {
+                        setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Código inválido.' });
+                      }
+                    }}
+                    className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs"
+                  >
+                    <input
+                      required
+                      placeholder="Código TOTP actual (6 dígitos)"
+                      maxLength={6}
+                      value={mfaDisableCode}
+                      onChange={(e) => setMfaDisableCode(e.target.value.replace(/\D/g, ''))}
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono min-h-[40px]"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 text-xs font-semibold text-red-700 border border-red-200 rounded-lg hover:bg-red-50 min-h-[40px]"
+                    >
+                      Desactivar MFA
+                    </button>
+                  </form>
                 )}
 
                 {mfaSetup && (
@@ -1261,8 +1826,13 @@ export function SettingsView({
                             <button
                               type="button"
                               onClick={async () => {
-                                await apiRequest(`/api/sessions/${s.id}/revoke`, { method: 'POST' });
-                                void loadTab('seguranca');
+                                try {
+                                  await apiRequest(`/api/sessions/${s.id}/revoke`, { method: 'POST' });
+                                  setMessage({ tone: 'success', text: 'Sessão encerrada.' });
+                                  void loadTab('seguranca');
+                                } catch (err) {
+                                  setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao encerrar sessão.' });
+                                }
                               }}
                               className="text-red-700 font-medium hover:underline"
                             >

@@ -34,6 +34,16 @@ export const posRegisterSchema = z.object({
   is_active: z.boolean().default(true),
 });
 
+export const updatePosRegisterSchema = z.object({
+  code: z.string().trim().min(1, 'Código obrigatório.').max(24).optional(),
+  name: z.string().trim().min(2, 'Nome da caixa obrigatório.').max(100).optional(),
+  establishment_id: z.string().uuid().optional().nullable(),
+  warehouse_id: z.string().uuid().optional().nullable(),
+  treasury_account_id: z.string().uuid().optional().nullable(),
+  default_doc_type: z.enum(POS_DOC_TYPES).optional(),
+  is_active: z.boolean().optional(),
+});
+
 export const openPosShiftSchema = z.object({
   register_id: z.string().uuid('Seleccione uma caixa POS válida.'),
   opening_float: z.number().min(0, 'Fundo de maneio não pode ser negativo.').max(100_000_000),

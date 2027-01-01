@@ -13,8 +13,10 @@ import {
   posCashMovementSchema,
   posCheckoutSchema,
   posRegisterSchema,
+  updatePosRegisterSchema,
   type PosPaymentMethod,
 } from '../../shared/posSchemas.ts';
+import { calculateCogsTotal } from '../../shared/erpCoreEngine.ts';
 import { formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import {
   requirePermission,
@@ -246,6 +248,7 @@ async function buildReceiptPayload(client: PoolClient, documentId: string) {
 
 router.get('/pos/registers', requireTenant, requirePermission('pos', 'can_view'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
+  const includeInactive = req.query.include_inactive === '1' || req.query.include_inactive === 'true';
   const rows = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
     return (
       await client.query(
@@ -255,8 +258,8 @@ router.get('/pos/registers', requireTenant, requirePermission('pos', 'can_view')
          FROM pos_registers r
          LEFT JOIN warehouses w ON w.id = r.warehouse_id
          LEFT JOIN treasury_accounts ta ON ta.id = r.treasury_account_id
-         WHERE r.is_active = true
-         ORDER BY r.code ASC`
+         ${includeInactive ? '' : 'WHERE r.is_active = true'}
+         ORDER BY r.is_active DESC, r.code ASC`
       )
     ).rows;
   });
@@ -305,6 +308,66 @@ router.post('/pos/registers', requireTenant, requirePermission('pos', 'can_creat
       return res.status(409).json({ error: 'Código de caixa POS já existe.' });
     }
     return res.status(500).json({ error: 'Não foi possível criar a caixa POS.' });
+  }
+});
+
+router.patch('/pos/registers/:id', requireTenant, requirePermission('pos', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id);
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = updatePosRegisterSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const cur = await client.query(`SELECT * FROM pos_registers WHERE id = $1 FOR UPDATE`, [id]);
+      if (!cur.rowCount) return { status: 404, error: 'Caixa POS não encontrada.' };
+      const old = cur.rows[0];
+
+      if (d.is_active === false) {
+        const openShift = await client.query(`SELECT id FROM pos_shifts WHERE register_id = $1 AND status = 'open' LIMIT 1`, [id]);
+        if (openShift.rowCount) {
+          return { status: 409, error: 'Feche o turno aberto desta caixa antes de a desactivar.' };
+        }
+      }
+
+      const r = await client.query(
+        `UPDATE pos_registers
+         SET code = $2, name = $3, establishment_id = $4, warehouse_id = $5,
+             treasury_account_id = $6, default_doc_type = $7, is_active = $8
+         WHERE id = $1 RETURNING *`,
+        [
+          id,
+          d.code !== undefined ? d.code.toUpperCase() : old.code,
+          d.name ?? old.name,
+          d.establishment_id !== undefined ? (d.establishment_id || null) : old.establishment_id,
+          d.warehouse_id !== undefined ? (d.warehouse_id || null) : old.warehouse_id,
+          d.treasury_account_id !== undefined ? (d.treasury_account_id || null) : old.treasury_account_id,
+          d.default_doc_type ?? old.default_doc_type,
+          d.is_active !== undefined ? d.is_active : old.is_active,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'pos_register.update',
+        entityType: 'pos_registers',
+        entityId: id,
+        before: old,
+        after: r.rows[0],
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return { status: 200, register: r.rows[0] };
+    });
+    if (out.status !== 200) return res.status(out.status).json({ error: out.error });
+    return res.json(out.register);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') {
+      return res.status(409).json({ error: 'Código de caixa POS já existe.' });
+    }
+    return res.status(500).json({ error: 'Não foi possível actualizar a caixa POS.' });
   }
 });
 
@@ -629,7 +692,7 @@ router.post('/pos/checkout', requireTenant, requirePermission('pos', 'can_create
           { label: 'Troco entregue', detail: 'Apenas sobre numerário', value: formatMzn(summary.changeDue) },
         ],
         result: { label: 'Total pago', value: formatMzn(summary.grandTotal) },
-        notes: ['Venda POS emitida e liquidada no acto. Submissão directa à AT: Não integrado.'],
+        notes: ['Venda POS emitida e liquidada no acto. Submissão directa à AT: Actualização futura (exporte o ficheiro mensal e-Declaração em Vendas).'],
       };
 
       // Inserir primeiro como draft para que o trigger protect_issued_sales_lines permita inserir linhas
@@ -745,27 +808,49 @@ router.post('/pos/checkout', requireTenant, requirePermission('pos', 'can_create
         ],
       });
 
-      // Baixa automatica de stock no armazem da caixa
+      // Baixa automatica de stock no armazem da caixa e apuramento CMV
       if (warehouseId) {
         const stockLinesRes = await client.query(
-          `SELECT l.item_id, l.quantity
+          `SELECT l.item_id, l.quantity,
+                  COALESCE(NULLIF(b.avg_unit_cost, 0), i.cost_price, 0)::numeric AS unit_cost
            FROM sales_document_lines l
            JOIN catalog_items i ON i.id = l.item_id
+           LEFT JOIN stock_balances b ON b.item_id = l.item_id AND b.warehouse_id = $2
            WHERE l.document_id = $1 AND i.track_stock = true`,
-          [doc.id]
+          [doc.id, warehouseId]
         );
+        const cogsItems: Array<{ quantity: number; avgUnitCost: number }> = [];
         for (const sl of stockLinesRes.rows) {
+          const qty = Number(sl.quantity);
+          cogsItems.push({ quantity: qty, avgUnitCost: Number(sl.unit_cost) });
           await applyStockDelta(client, {
             companyId: t.companyId,
             warehouseId,
             itemId: sl.item_id,
-            qtyDelta: -Number(sl.quantity),
+            qtyDelta: -qty,
             movementType: 'venda',
             reference: docNumber,
             sourceEntity: 'sales_documents',
             sourceId: doc.id,
             notes: 'Saída automática por venda POS',
             actorMembershipId: t.membershipId,
+          });
+        }
+        const cogsTotal = calculateCogsTotal(cogsItems);
+        if (cogsTotal > 0) {
+          await postAutoJournalEntry(client, {
+            companyId: t.companyId,
+            membershipId: t.membershipId,
+            journalCode: 'STOCK',
+            entryDate: todayIso,
+            description: `CMV venda POS ${docNumber}`,
+            reference: docNumber,
+            sourceEntity: 'sales_documents_cogs',
+            sourceId: doc.id,
+            lines: [
+              { mappingKey: 'cmv_gasto', debit: cogsTotal },
+              { mappingKey: 'mercadorias_stock', credit: cogsTotal },
+            ],
           });
         }
       }

@@ -233,7 +233,7 @@ export function SetupChecklistView({
           >
             <span className="flex items-center gap-2.5 truncate">
               <Calculator className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="truncate">Regras legais 2026</span>
+              <span className="truncate">Regras legais vigentes</span>
             </span>
           </button>
         </div>
@@ -302,7 +302,7 @@ export function SetupChecklistView({
               {currentLockedModule
                 ? currentLockedModule.label
                 : activeTab === 'legal'
-                  ? 'Regras legais 2026'
+                  ? 'Regras legais vigentes'
                   : 'Estado da ligação'}
             </p>
           </div>
@@ -373,7 +373,7 @@ export function SetupChecklistView({
                   activeTab === 'legal' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Regras legais 2026
+                Regras legais vigentes
               </button>
             </div>
           </div>
@@ -488,8 +488,13 @@ export function SetupChecklistView({
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
                   <p className="text-xs font-semibold text-slate-900">Estado de integrações externas</p>
                   <div className="text-xs text-slate-600 space-y-1.5">
-                    <p>Envio de e-mails (convites): <span className="font-semibold text-amber-700">Não integrado</span></p>
-                    <p>Portal da AT / SAF-T: <span className="font-semibold text-amber-700">Não integrado</span></p>
+                    <p>
+                      Envio de e-mails:{' '}
+                      <span className={status?.emailServiceConfigured ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-700'}>
+                        {status?.emailServiceConfigured ? 'Configurado' : 'Não integrado (faltam chaves do serviço)'}
+                      </span>
+                    </p>
+                    <p>Portal da AT (e-Declaração): <span className="font-semibold text-emerald-700">Exportação XML/XLSX/CSV</span> · <span className="text-amber-700">Envio directo: Actualização futura</span></p>
                     <p>Armazenamento de ficheiros: <span className="font-medium text-slate-900">Protegido por empresa</span></p>
                     <p>Fuso e moeda: <span className="font-mono text-slate-900">Africa/Maputo · MZN</span></p>
                   </div>
@@ -507,7 +512,7 @@ export function SetupChecklistView({
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">
-                    Verificador de cálculos estatutários (2026)
+                    Verificador de cálculos estatutários vigentes
                   </h2>
                   <p className="text-xs text-slate-600">
                     Use o botão &ldquo;Como foi calculado?&rdquo; para inspeccionar a fórmula, valores e base legal.
@@ -719,7 +724,7 @@ export function SetupChecklistView({
 
             <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               <div className="px-5 py-4 border-b border-slate-200">
-                <h2 className="text-sm font-semibold text-slate-900">Tabela IRPS 2026 (Lei 11/2025, art. 65-A)</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Tabela IRPS vigente (Lei 11/2025, art. 65-A)</h2>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">

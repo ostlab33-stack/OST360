@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeftRight, Landmark, Lock, RefreshCw, Upload, Wallet } from 'lucide-react';
+import { ArrowLeftRight, BarChart3, Landmark, Lock, Pencil, RefreshCw, Repeat, ScrollText, Upload, Wallet, X } from 'lucide-react';
+import { CHEQUE_STATUSES, CHEQUE_STATUS_LABELS, type CashFlowBucket } from '../../shared/erpCoreEngine.ts';
 import {
   TREASURY_ACCOUNT_LABELS,
   TREASURY_ACCOUNT_TYPES,
@@ -10,7 +11,7 @@ import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import { apiRequest } from '../lib/api.ts';
 import { EmptyState, LoadingRows, SectionHeader, StateBanner } from './ui.tsx';
 
-export type TreasuryTab = 'saldos' | 'movimentos' | 'fecho' | 'reconciliacao' | 'cambios';
+export type TreasuryTab = 'saldos' | 'movimentos' | 'transferencias' | 'cheques' | 'fluxo' | 'fecho' | 'reconciliacao' | 'cambios';
 
 interface TreasuryOverview {
   accounts: Array<{
@@ -20,6 +21,7 @@ interface TreasuryOverview {
     account_type: TreasuryAccountType;
     currency: string;
     current_balance: string;
+    is_active?: boolean;
   }>;
   movements: Array<{
     id: string;
@@ -64,6 +66,29 @@ interface TreasuryOverview {
   fxApiStatus: string;
 }
 
+interface ChequeRow {
+  id: string;
+  account_id: string;
+  account_name: string;
+  direction: 'recebido' | 'emitido';
+  cheque_number: string;
+  bank_name: string;
+  counterparty_name: string;
+  issue_date: string;
+  due_date: string;
+  amount_mzn: string;
+  status: typeof CHEQUE_STATUSES[number];
+  settled_movement_id: string | null;
+}
+
+interface CashFlowForecastResponse {
+  openingBalance: number;
+  totalInflows: number;
+  totalOutflows: number;
+  closingBalance: number;
+  buckets: CashFlowBucket[];
+}
+
 export function TreasuryView({
   session,
   activeTab,
@@ -79,6 +104,8 @@ export function TreasuryView({
   const [message, setMessage] = useState<{ tone: 'success' | 'error' | 'warning' | 'info'; text: string } | null>(null);
 
   const [accForm, setAccForm] = useState({ code: '', name: '', account_type: 'banco' as TreasuryAccountType, currency: 'MZN', opening_balance: '0' });
+  const [editingAccount, setEditingAccount] = useState<TreasuryOverview['accounts'][number] | null>(null);
+  const [editAccForm, setEditAccForm] = useState({ code: '', name: '', account_type: 'banco' as TreasuryAccountType, is_active: true });
   const [movForm, setMovForm] = useState({
     account_id: '', target_account_id: '', movement_type: 'entrada' as 'entrada' | 'saida' | 'transferencia',
     movement_date: new Date().toISOString().slice(0, 10), amount: '', currency: 'MZN', fx_rate: '1', description: '', reference: '',
@@ -86,6 +113,17 @@ export function TreasuryView({
   const [closureForm, setClosureForm] = useState({ account_id: '', closure_date: new Date().toISOString().slice(0, 10), counted_balance: '', notes: '' });
   const [fxForm, setFxForm] = useState({ currency: 'USD', rate_to_mzn: '', effective_date: new Date().toISOString().slice(0, 10), source_note: 'Banco de Moçambique (manual)' });
   const [importAccountId, setImportAccountId] = useState('');
+  const [transferForm, setTransferForm] = useState({
+    source_account_id: '', target_account_id: '', transfer_date: new Date().toISOString().slice(0, 10),
+    amount: '', description: '', reference: '',
+  });
+  const [chequeForm, setChequeForm] = useState({
+    account_id: '', direction: 'recebido' as 'recebido' | 'emitido', cheque_number: '', bank_name: '',
+    counterparty_name: '', issue_date: new Date().toISOString().slice(0, 10), due_date: new Date().toISOString().slice(0, 10),
+    amount: '', notes: '',
+  });
+  const [cheques, setCheques] = useState<ChequeRow[]>([]);
+  const [cashFlow, setCashFlow] = useState<CashFlowForecastResponse | null>(null);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -94,9 +132,12 @@ export function TreasuryView({
       setData(ov);
       if (ov.accounts.length > 0) {
         const firstId = ov.accounts[0].id;
+        const secondId = ov.accounts[1]?.id ?? '';
         setMovForm((p) => (p.account_id ? p : { ...p, account_id: firstId }));
         setClosureForm((p) => (p.account_id ? p : { ...p, account_id: firstId }));
         setImportAccountId((p) => p || firstId);
+        setTransferForm((p) => (p.source_account_id ? p : { ...p, source_account_id: firstId, target_account_id: secondId }));
+        setChequeForm((p) => (p.account_id ? p : { ...p, account_id: firstId }));
       }
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao carregar tesouraria.' });
@@ -105,9 +146,32 @@ export function TreasuryView({
     }
   }, []);
 
+  const loadCheques = useCallback(async () => {
+    try {
+      setCheques(await apiRequest<ChequeRow[]>('/api/treasury/cheques'));
+    } catch (err) {
+      setCheques([]);
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao carregar cheques.' });
+    }
+  }, []);
+
+  const loadCashFlow = useCallback(async () => {
+    try {
+      setCashFlow(await apiRequest<CashFlowForecastResponse>('/api/treasury/cash-flow-forecast'));
+    } catch (err) {
+      setCashFlow(null);
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao carregar fluxo de caixa previsto.' });
+    }
+  }, []);
+
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    if (activeTab === 'cheques') void loadCheques();
+    if (activeTab === 'fluxo') void loadCashFlow();
+  }, [activeTab, loadCheques, loadCashFlow]);
 
   async function handleCreateAccount(e: FormEvent) {
     e.preventDefault();
@@ -122,6 +186,38 @@ export function TreasuryView({
       await loadOverview();
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao criar conta.' });
+    }
+  }
+
+  async function handleUpdateAccount(e: FormEvent) {
+    e.preventDefault();
+    if (!editingAccount) return;
+    setMessage(null);
+    try {
+      await apiRequest(`/api/treasury/accounts/${editingAccount.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(editAccForm),
+      });
+      setEditingAccount(null);
+      setMessage({ tone: 'success', text: 'Conta de tesouraria actualizada.' });
+      await loadOverview();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar conta.' });
+    }
+  }
+
+  async function handleToggleAccountActive(acc: TreasuryOverview['accounts'][number]) {
+    setMessage(null);
+    const nextActive = acc.is_active === false;
+    try {
+      await apiRequest(`/api/treasury/accounts/${acc.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: nextActive }),
+      });
+      setMessage({ tone: 'success', text: nextActive ? 'Conta reactivada.' : 'Conta desactivada.' });
+      await loadOverview();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao alterar estado da conta.' });
     }
   }
 
@@ -208,9 +304,74 @@ export function TreasuryView({
     }
   }
 
+  async function handleTransfer(e: FormEvent) {
+    e.preventDefault();
+    setMessage(null);
+    try {
+      await apiRequest('/api/treasury/transfers', {
+        method: 'POST',
+        body: JSON.stringify({
+          source_account_id: transferForm.source_account_id,
+          target_account_id: transferForm.target_account_id,
+          transfer_date: transferForm.transfer_date,
+          amount: Number(transferForm.amount),
+          description: transferForm.description,
+          reference: transferForm.reference || null,
+        }),
+      });
+      setTransferForm({ ...transferForm, amount: '', description: '', reference: '' });
+      setMessage({ tone: 'success', text: 'Transferência atómica executada entre contas.' });
+      await loadOverview();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao transferir entre contas.' });
+    }
+  }
+
+  async function handleCreateCheque(e: FormEvent) {
+    e.preventDefault();
+    setMessage(null);
+    try {
+      await apiRequest('/api/treasury/cheques', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...chequeForm,
+          amount: Number(chequeForm.amount),
+          notes: chequeForm.notes || null,
+        }),
+      });
+      setChequeForm({ ...chequeForm, cheque_number: '', bank_name: '', counterparty_name: '', amount: '', notes: '' });
+      setMessage({ tone: 'success', text: 'Cheque registado em carteira.' });
+      await loadCheques();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao registar cheque.' });
+    }
+  }
+
+  async function handleUpdateChequeStatus(id: string, status: typeof CHEQUE_STATUSES[number]) {
+    setMessage(null);
+    try {
+      await apiRequest(`/api/treasury/cheques/${id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      setMessage({
+        tone: 'success',
+        text: status === 'compensado'
+          ? 'Cheque marcado como compensado e movimento liquidado automaticamente na tesouraria.'
+          : `Estado do cheque actualizado para ${CHEQUE_STATUS_LABELS[status]}.`,
+      });
+      await Promise.all([loadCheques(), loadOverview()]);
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar cheque.' });
+    }
+  }
+
   const tabs: Array<{ key: TreasuryTab; label: string; icon: typeof Wallet }> = [
     { key: 'saldos', label: 'Contas e previsão', icon: Wallet },
     { key: 'movimentos', label: 'Movimentos', icon: ArrowLeftRight },
+    { key: 'transferencias', label: 'Transferências', icon: Repeat },
+    { key: 'cheques', label: 'Cheques', icon: ScrollText },
+    { key: 'fluxo', label: 'Fluxo de caixa', icon: BarChart3 },
     { key: 'fecho', label: 'Fecho de caixa', icon: Lock },
     { key: 'reconciliacao', label: 'Reconciliação', icon: Landmark },
     { key: 'cambios', label: 'Câmbios', icon: RefreshCw },
@@ -292,16 +453,45 @@ export function TreasuryView({
                         <th className="text-left px-4 py-3 font-semibold">Código</th>
                         <th className="text-left px-4 py-3 font-semibold">Conta</th>
                         <th className="text-left px-4 py-3 font-semibold">Tipo</th>
+                        <th className="text-left px-4 py-3 font-semibold">Estado</th>
                         <th className="text-right px-4 py-3 font-semibold">Saldo actual (MZN)</th>
+                        {perms?.can_edit && <th className="text-right px-4 py-3 font-semibold">Acções</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {data.accounts.map((a) => (
-                        <tr key={a.id}>
+                        <tr key={a.id} className={a.is_active === false ? 'opacity-60' : ''}>
                           <td className="px-4 py-3 font-mono text-xs">{a.code}</td>
                           <td className="px-4 py-3 font-medium text-slate-900">{a.name}</td>
                           <td className="px-4 py-3 text-xs text-slate-600">{TREASURY_ACCOUNT_LABELS[a.account_type]}</td>
+                          <td className="px-4 py-3 text-xs">{a.is_active === false ? <span className="text-slate-500">Inactiva</span> : <span className="text-emerald-700 font-medium">Activa</span>}</td>
                           <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">{formatMzn(Number(a.current_balance))}</td>
+                          {perms?.can_edit && (
+                            <td className="px-4 py-3 text-right text-xs space-x-3 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingAccount(a);
+                                  setEditAccForm({
+                                    code: a.code,
+                                    name: a.name,
+                                    account_type: a.account_type,
+                                    is_active: a.is_active !== false,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 font-medium text-brand-700 hover:underline"
+                              >
+                                <Pencil className="w-3 h-3" /> Editar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleAccountActive(a)}
+                                className="font-medium text-slate-600 hover:underline"
+                              >
+                                {a.is_active === false ? 'Activar' : 'Desactivar'}
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -323,14 +513,13 @@ export function TreasuryView({
                   <select value={movForm.account_id} onChange={(e) => setMovForm({ ...movForm, account_id: e.target.value })} className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]">
                     {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                   </select>
-                  {movForm.movement_type === 'transferencia' ? (
+                  {movForm.movement_type === 'transferencia' && (
                     <select value={movForm.target_account_id} onChange={(e) => setMovForm({ ...movForm, target_account_id: e.target.value })} className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]">
                       <option value="">Conta destino...</option>
                       {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                     </select>
-                  ) : (
-                    <input type="date" value={movForm.movement_date} onChange={(e) => setMovForm({ ...movForm, movement_date: e.target.value })} className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
                   )}
+                  <input type="date" value={movForm.movement_date} onChange={(e) => setMovForm({ ...movForm, movement_date: e.target.value })} className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
                   <input type="number" step="0.01" min="0.01" required value={movForm.amount} onChange={(e) => setMovForm({ ...movForm, amount: e.target.value })} placeholder="Valor" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]" />
                   <input type="text" required value={movForm.description} onChange={(e) => setMovForm({ ...movForm, description: e.target.value })} placeholder="Descrição" className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px] lg:col-span-2" />
                   <input type="number" step="0.0001" value={movForm.fx_rate} onChange={(e) => setMovForm({ ...movForm, fx_rate: e.target.value })} placeholder="Câmbio p/ MZN" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]" />
@@ -358,13 +547,204 @@ export function TreasuryView({
                           <td className="px-4 py-3 text-xs">{formatDateMz(String(m.movement_date).slice(0, 10))}</td>
                           <td className="px-4 py-3 text-xs text-slate-700">{m.account_name}</td>
                           <td className="px-4 py-3 text-slate-900">{m.description}</td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums">{m.movement_type === 'saida' ? '−' : '+'}{formatMzn(Number(m.amount_mzn))}</td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            {m.movement_type === 'saida' ? '−' : m.movement_type === 'transferencia' ? '⇄ ' : '+'}
+                            {formatMzn(Number(m.amount_mzn))}
+                          </td>
                           <td className="px-4 py-3 text-xs">{m.reconciled ? 'Reconciliado' : 'Por reconciliar'}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'transferencias' && (
+            <div className="space-y-6">
+              {data.accounts.length < 2 ? (
+                <EmptyState title="Crie pelo menos duas contas" description="As transferências atómicas debitam a conta de origem e creditam simultaneamente a conta de destino." />
+              ) : (
+                <>
+                  {perms?.can_create && (
+                    <form onSubmit={(e) => void handleTransfer(e)} className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Conta de origem</label>
+                        <select value={transferForm.source_account_id} onChange={(e) => setTransferForm({ ...transferForm, source_account_id: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]">
+                          {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({formatMzn(Number(a.current_balance))})</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Conta de destino</label>
+                        <select value={transferForm.target_account_id} onChange={(e) => setTransferForm({ ...transferForm, target_account_id: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]">
+                          {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({formatMzn(Number(a.current_balance))})</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Data</label>
+                        <input type="date" required value={transferForm.transfer_date} onChange={(e) => setTransferForm({ ...transferForm, transfer_date: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Valor (MZN)</label>
+                        <input type="number" step="0.01" min="0.01" required value={transferForm.amount} onChange={(e) => setTransferForm({ ...transferForm, amount: e.target.value })} placeholder="0,00" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]" />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Referência (opcional)</label>
+                        <input type="text" value={transferForm.reference} onChange={(e) => setTransferForm({ ...transferForm, reference: e.target.value })} placeholder="Ex.: Depósito #12" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Descrição</label>
+                        <input type="text" required value={transferForm.description} onChange={(e) => setTransferForm({ ...transferForm, description: e.target.value })} placeholder="Reforço de caixa / depósito" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
+                      </div>
+                      <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
+                        <button type="submit" className="px-5 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[40px]">Executar transferência</button>
+                      </div>
+                    </form>
+                  )}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                        <tr>
+                          <th className="text-left px-4 py-3 font-semibold">Data</th>
+                          <th className="text-left px-4 py-3 font-semibold">Conta</th>
+                          <th className="text-left px-4 py-3 font-semibold">Descrição</th>
+                          <th className="text-right px-4 py-3 font-semibold">Valor (MZN)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {data.movements.filter((m) => m.movement_type === 'transferencia' || m.description.startsWith('Transferência ')).length === 0 ? (
+                          <tr><td colSpan={4} className="px-4 py-6 text-center text-xs text-slate-500">Ainda sem transferências registadas.</td></tr>
+                        ) : data.movements.filter((m) => m.movement_type === 'transferencia' || m.description.startsWith('Transferência ')).map((m) => (
+                          <tr key={m.id}>
+                            <td className="px-4 py-3 text-xs">{formatDateMz(String(m.movement_date).slice(0, 10))}</td>
+                            <td className="px-4 py-3 text-xs">{m.account_name}</td>
+                            <td className="px-4 py-3 text-slate-900">{m.description}</td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">{m.movement_type === 'saida' ? '−' : m.movement_type === 'transferencia' ? '⇄ ' : '+'}{formatMzn(Number(m.amount_mzn))}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'cheques' && (
+            <div className="space-y-6">
+              {perms?.can_create && data.accounts.length > 0 && (
+                <form onSubmit={(e) => void handleCreateCheque(e)} className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+                  <select value={chequeForm.account_id} onChange={(e) => setChequeForm({ ...chequeForm, account_id: e.target.value })} className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]">
+                    {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                  <select value={chequeForm.direction} onChange={(e) => setChequeForm({ ...chequeForm, direction: e.target.value as 'recebido' | 'emitido' })} className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]">
+                    <option value="recebido">Cheque recebido</option>
+                    <option value="emitido">Cheque emitido</option>
+                  </select>
+                  <input type="text" required value={chequeForm.cheque_number} onChange={(e) => setChequeForm({ ...chequeForm, cheque_number: e.target.value })} placeholder="N.º do cheque" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]" />
+                  <input type="text" required value={chequeForm.bank_name} onChange={(e) => setChequeForm({ ...chequeForm, bank_name: e.target.value })} placeholder="Banco emissor" className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
+                  <input type="text" required value={chequeForm.counterparty_name} onChange={(e) => setChequeForm({ ...chequeForm, counterparty_name: e.target.value })} placeholder="Cliente / Fornecedor" className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
+                  <input type="date" required value={chequeForm.due_date} onChange={(e) => setChequeForm({ ...chequeForm, due_date: e.target.value })} title="Data de vencimento" className="px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
+                  <input type="number" step="0.01" min="0.01" required value={chequeForm.amount} onChange={(e) => setChequeForm({ ...chequeForm, amount: e.target.value })} placeholder="Valor (MZN)" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]" />
+                  <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[40px]">Registar cheque</button>
+                </form>
+              )}
+              {cheques.length === 0 ? (
+                <EmptyState title="Sem cheques registados" description="Controle cheques recebidos e emitidos (incluindo pré-datados). Ao marcar como compensado, o movimento é lançado automaticamente." />
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                      <tr>
+                        <th className="text-left px-4 py-3 font-semibold">Vencimento</th>
+                        <th className="text-left px-4 py-3 font-semibold">N.º / Banco</th>
+                        <th className="text-left px-4 py-3 font-semibold">Contraparte</th>
+                        <th className="text-left px-4 py-3 font-semibold">Tipo</th>
+                        <th className="text-right px-4 py-3 font-semibold">Valor (MZN)</th>
+                        <th className="text-left px-4 py-3 font-semibold">Estado</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {cheques.map((ch) => (
+                        <tr key={ch.id}>
+                          <td className="px-4 py-3 text-xs font-mono">{formatDateMz(String(ch.due_date).slice(0, 10))}</td>
+                          <td className="px-4 py-3"><p className="font-mono text-xs font-semibold">{ch.cheque_number}</p><p className="text-xs text-slate-500">{ch.bank_name}</p></td>
+                          <td className="px-4 py-3">{ch.counterparty_name}</td>
+                          <td className="px-4 py-3 text-xs">{ch.direction === 'recebido' ? 'Recebido' : 'Emitido'}</td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">{formatMzn(Number(ch.amount_mzn))}</td>
+                          <td className="px-4 py-3 text-xs">
+                            {perms?.can_approve ? (
+                              <select
+                                value={ch.status}
+                                onChange={(e) => void handleUpdateChequeStatus(ch.id, e.target.value as typeof CHEQUE_STATUSES[number])}
+                                className="px-2 py-1 border border-slate-300 rounded text-xs"
+                              >
+                                {CHEQUE_STATUSES.map((st) => <option key={st} value={st}>{CHEQUE_STATUS_LABELS[st]}</option>)}
+                              </select>
+                            ) : (
+                              CHEQUE_STATUS_LABELS[ch.status]
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'fluxo' && (
+            <div className="space-y-6">
+              {!cashFlow ? (
+                <LoadingRows rows={3} />
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="bg-white border border-slate-200 rounded-xl p-4">
+                      <p className="text-xs text-slate-500">Saldo inicial actual</p>
+                      <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">{formatMzn(cashFlow.openingBalance)}</p>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-4">
+                      <p className="text-xs text-slate-500">Entradas previstas</p>
+                      <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-emerald-700">+{formatMzn(cashFlow.totalInflows)}</p>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-4">
+                      <p className="text-xs text-slate-500">Saídas previstas</p>
+                      <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-amber-700">−{formatMzn(cashFlow.totalOutflows)}</p>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-4">
+                      <p className="text-xs text-slate-500">Saldo projectado final</p>
+                      <p className={`mt-1 font-mono tabular-nums text-xl font-bold ${cashFlow.closingBalance >= 0 ? 'text-brand-800' : 'text-red-700'}`}>{formatMzn(cashFlow.closingBalance)}</p>
+                    </div>
+                  </div>
+                  <StateBanner tone="info" message="Projecção calculada em tempo real com base no saldo das contas, facturas de venda/compra abertas, cheques em carteira, salários aprovados e obrigações fiscais pendentes." />
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                        <tr>
+                          <th className="text-left px-4 py-3 font-semibold">Horizonte</th>
+                          <th className="text-right px-4 py-3 font-semibold">Entradas</th>
+                          <th className="text-right px-4 py-3 font-semibold">Saídas</th>
+                          <th className="text-right px-4 py-3 font-semibold">Líquido</th>
+                          <th className="text-right px-4 py-3 font-semibold">Saldo acumulado</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {cashFlow.buckets.map((b) => (
+                          <tr key={b.periodKey}>
+                            <td className="px-4 py-3 font-medium text-slate-900">{b.label}</td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums text-emerald-700">+{formatMzn(b.inflows)}</td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums text-amber-700">−{formatMzn(b.outflows)}</td>
+                            <td className={`px-4 py-3 text-right font-mono tabular-nums font-semibold ${b.net >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>{formatMzn(b.net)}</td>
+                            <td className={`px-4 py-3 text-right font-mono tabular-nums font-bold ${b.projectedEndBalance >= 0 ? 'text-slate-900' : 'text-red-700'}`}>{formatMzn(b.projectedEndBalance)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -448,7 +828,7 @@ export function TreasuryView({
                           <td className="px-4 py-3 text-right text-xs">
                             {l.matched_movement_id ? (
                               <span className="text-emerald-700 font-semibold">Conciliado</span>
-                            ) : (
+                            ) : perms?.can_approve ? (
                               <select
                                 defaultValue=""
                                 onChange={(e) => void handleReconcile(l.id, e.target.value)}
@@ -459,6 +839,8 @@ export function TreasuryView({
                                   <option key={m.id} value={m.id}>{m.description} ({formatMzn(Number(m.amount_mzn))})</option>
                                 ))}
                               </select>
+                            ) : (
+                              <span className="text-slate-500">Pendente</span>
                             )}
                           </td>
                         </tr>
@@ -503,6 +885,42 @@ export function TreasuryView({
           )}
         </>
       ) : null}
+
+      {/* Modal Editar Conta de Tesouraria */}
+      {editingAccount && (
+        <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
+          <form onSubmit={(e) => void handleUpdateAccount(e)} className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900">Editar conta {editingAccount.code}</h3>
+              <button type="button" onClick={() => setEditingAccount(null)}><X className="w-4 h-4 text-slate-500" /></button>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <label className="block text-xs font-medium text-slate-700">
+                Código
+                <input required value={editAccForm.code} onChange={(e) => setEditAccForm({ ...editAccForm, code: e.target.value })} className="mt-1 w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]" />
+              </label>
+              <label className="col-span-2 block text-xs font-medium text-slate-700">
+                Tipo
+                <select value={editAccForm.account_type} onChange={(e) => setEditAccForm({ ...editAccForm, account_type: e.target.value as TreasuryAccountType })} className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]">
+                  {TREASURY_ACCOUNT_TYPES.map((t) => <option key={t} value={t}>{TREASURY_ACCOUNT_LABELS[t]}</option>)}
+                </select>
+              </label>
+            </div>
+            <label className="block text-xs font-medium text-slate-700">
+              Nome da conta / carteira
+              <input required value={editAccForm.name} onChange={(e) => setEditAccForm({ ...editAccForm, name: e.target.value })} className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-700">
+              <input type="checkbox" checked={editAccForm.is_active} onChange={(e) => setEditAccForm({ ...editAccForm, is_active: e.target.checked })} />
+              Conta activa
+            </label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingAccount(null)} className="px-4 py-2 text-xs border border-slate-300 rounded-lg">Cancelar</button>
+              <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg">Guardar alterações</button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -62,6 +62,18 @@ const MODULE_ICONS: Record<string, typeof Home> = {
   definicoes: Settings,
 };
 
+const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
+  empresa: 'Empresa',
+  estabelecimentos: 'Estabelecimentos',
+  bancos: 'Bancos',
+  estrutura: 'Estrutura',
+  utilizadores: 'Utilizadores',
+  tabelas_legais: 'Tabelas legais',
+  auditoria: 'Auditoria',
+  exportacoes: 'Exportações',
+  seguranca: 'Segurança',
+};
+
 const NAV_SECTIONS: Array<{
   key: 'geral' | 'pessoas' | 'operacoes' | 'financeiro' | 'analise' | 'administracao';
   label: string;
@@ -508,7 +520,7 @@ export default function App() {
                 }
               }}
               onMouseLeave={() => {
-                if (!mobile) {
+                if (!mobile && !section.modules.includes(activeModule)) {
                   setExpandedSections((current) => ({
                     ...current,
                     [section.key]: false,
@@ -724,7 +736,7 @@ export default function App() {
             <p className="text-sm font-semibold text-slate-900 truncate">
               {currentModule.label}
               {activeModule === 'definicoes' && (
-                <span className="text-slate-400 font-normal"> / {settingsTab.replace('_', ' ')}</span>
+                <span className="text-slate-400 font-normal"> / {SETTINGS_TAB_LABELS[settingsTab] ?? settingsTab}</span>
               )}
             </p>
           </div>
@@ -800,7 +812,7 @@ export default function App() {
                   ) : todayError ? (
                     <p className="px-4 py-5 text-xs text-red-700">{todayError}</p>
                   ) : today?.tasks.length ? (
-                    <div className="divide-y divide-slate-100">
+                    <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
                       {today.tasks.map((task) => (
                         <button
                           key={task.id}
@@ -921,19 +933,19 @@ export default function App() {
                       </p>
                     </div>
                     <div className="p-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                      <button type="button" onClick={() => navigateToSettings('pessoas:colaboradores')} className="text-left rounded-lg bg-slate-50 border border-slate-100 hover:border-brand-300 hover:bg-brand-50/40 transition-colors p-3">
                         <p className="text-[11px] text-slate-500">Colaboradores activos</p>
                         <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
                           {today.summary.activeEmployees}
                         </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                      </button>
+                      <button type="button" onClick={() => navigateToSettings('dinheiro:saldos')} className="text-left rounded-lg bg-slate-50 border border-slate-100 hover:border-brand-300 hover:bg-brand-50/40 transition-colors p-3">
                         <p className="text-[11px] text-slate-500">Saldo de tesouraria</p>
                         <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-slate-900">
                           {formatMzn(today.summary.treasuryBalance)}
                         </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                      </button>
+                      <button type="button" onClick={() => navigateToSettings('vendas:antiguidade')} className="text-left rounded-lg bg-slate-50 border border-slate-100 hover:border-amber-300 hover:bg-amber-50/40 transition-colors p-3">
                         <p className="text-[11px] text-slate-500">Contas vencidas</p>
                         <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-amber-700">
                           {formatMzn(today.summary.overdueSalesAmount)}
@@ -941,58 +953,39 @@ export default function App() {
                         <p className="mt-0.5 text-[10px] text-slate-500">
                           {today.summary.overdueSalesCount} documento(s)
                         </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                      </button>
+                      <button type="button" onClick={() => navigateToSettings('vendas:documentos')} className="text-left rounded-lg bg-slate-50 border border-slate-100 hover:border-brand-300 hover:bg-brand-50/40 transition-colors p-3">
                         <p className="text-[11px] text-slate-500">Facturas abertas</p>
                         <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
                           {today.summary.openSalesCount}
                         </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                      </button>
+                      <button type="button" onClick={() => navigateToSettings('compras:documentos')} className="text-left rounded-lg bg-slate-50 border border-slate-100 hover:border-brand-300 hover:bg-brand-50/40 transition-colors p-3">
                         <p className="text-[11px] text-slate-500">Compras abertas</p>
                         <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
                           {today.summary.openPurchasesCount}
                         </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                      </button>
+                      <button type="button" onClick={() => navigateToSettings('compras:stock')} className="text-left rounded-lg bg-slate-50 border border-slate-100 hover:border-amber-300 hover:bg-amber-50/40 transition-colors p-3">
                         <p className="text-[11px] text-slate-500">Stock no mínimo</p>
                         <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-amber-700">
                           {today.summary.lowStockCount}
                         </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                      </button>
+                      <button type="button" onClick={() => navigateToSettings('salarios:folhas')} className="text-left rounded-lg bg-slate-50 border border-slate-100 hover:border-brand-300 hover:bg-brand-50/40 transition-colors p-3">
                         <p className="text-[11px] text-slate-500">Folhas por aprovar</p>
                         <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
                           {today.summary.pendingPayrollRuns}
                         </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                      </button>
+                      <button type="button" onClick={() => navigateToSettings('impostos:resumo')} className="text-left rounded-lg bg-slate-50 border border-slate-100 hover:border-brand-300 hover:bg-brand-50/40 transition-colors p-3">
                         <p className="text-[11px] text-slate-500">Obrigações fiscais</p>
                         <p className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-900">
                           {today.summary.pendingTaxObligations}
                         </p>
-                      </div>
+                      </button>
                     </div>
                   </section>
-
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div className="bg-white border border-slate-200 rounded-xl p-4">
-                      <p className="text-xs text-slate-500">Estabelecimentos</p>
-                      <p className="mt-1 font-mono tabular-nums text-2xl font-semibold text-slate-900">{today.summary.establishments}</p>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-xl p-4">
-                      <p className="text-xs text-slate-500">Contas bancárias</p>
-                      <p className="mt-1 font-mono tabular-nums text-2xl font-semibold text-slate-900">{today.summary.bankAccounts}</p>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-xl p-4">
-                      <p className="text-xs text-slate-500">Utilizadores activos</p>
-                      <p className="mt-1 font-mono tabular-nums text-2xl font-semibold text-slate-900">{today.summary.activeUsers}</p>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-xl p-4">
-                      <p className="text-xs text-slate-500">Tabelas &ldquo;Por confirmar&rdquo;</p>
-                      <p className="mt-1 font-mono tabular-nums text-2xl font-semibold text-amber-700">{today.summary.unconfirmedLegal}</p>
-                    </div>
-                  </div>
 
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
                     <section className="lg:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1022,6 +1015,105 @@ export default function App() {
                       )}
                     </section>
 
+                    <aside className="space-y-4">
+                      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                        <h2 className="text-sm font-semibold text-slate-900">Acções rápidas</h2>
+                        <div className="grid grid-cols-1 gap-2">
+                          {session.permissions?.vendas?.can_create && (
+                            <button
+                              type="button"
+                              onClick={() => navigateToSettings('vendas:documentos')}
+                              className="w-full text-left px-3 py-2.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg hover:bg-brand-50 hover:border-brand-200 hover:text-brand-800 transition-colors"
+                            >
+                              Nova factura ou cotação
+                            </button>
+                          )}
+                          {session.permissions?.pos?.can_view && (
+                            <button
+                              type="button"
+                              onClick={() => navigateToSettings('pos')}
+                              className="w-full text-left px-3 py-2.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg hover:bg-brand-50 hover:border-brand-200 hover:text-brand-800 transition-colors"
+                            >
+                              Abrir balcão POS
+                            </button>
+                          )}
+                          {session.permissions?.compras?.can_create && (
+                            <button
+                              type="button"
+                              onClick={() => navigateToSettings('compras:documentos')}
+                              className="w-full text-left px-3 py-2.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg hover:bg-brand-50 hover:border-brand-200 hover:text-brand-800 transition-colors"
+                            >
+                              Registar compra / stock
+                            </button>
+                          )}
+                          {session.permissions?.dinheiro?.can_create && (
+                            <button
+                              type="button"
+                              onClick={() => navigateToSettings('dinheiro:saldos')}
+                              className="w-full text-left px-3 py-2.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg hover:bg-brand-50 hover:border-brand-200 hover:text-brand-800 transition-colors"
+                            >
+                              Movimentar tesouraria
+                            </button>
+                          )}
+                          {session.permissions?.salarios?.can_create && (
+                            <button
+                              type="button"
+                              onClick={() => navigateToSettings('salarios:folhas')}
+                              className="w-full text-left px-3 py-2.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg hover:bg-brand-50 hover:border-brand-200 hover:text-brand-800 transition-colors"
+                            >
+                              Processar salários
+                            </button>
+                          )}
+                          {session.permissions?.impostos?.can_view && (
+                            <button
+                              type="button"
+                              onClick={() => navigateToSettings('impostos:resumo')}
+                              className="w-full text-left px-3 py-2.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg hover:bg-brand-50 hover:border-brand-200 hover:text-brand-800 transition-colors"
+                            >
+                              Preparar impostos
+                            </button>
+                          )}
+                        </div>
+                      </section>
+
+                      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                        <h2 className="text-sm font-semibold text-slate-900">Resumo de configuração</h2>
+                        <dl className="space-y-2.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-slate-600">Estabelecimentos</dt>
+                            <dd>
+                              <button type="button" onClick={() => navigateToSettings('estabelecimentos')} className="font-mono font-semibold text-slate-900 hover:text-brand-700 hover:underline">
+                                {today.summary.establishments}
+                              </button>
+                            </dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-slate-600">Contas bancárias</dt>
+                            <dd>
+                              <button type="button" onClick={() => navigateToSettings('bancos')} className="font-mono font-semibold text-slate-900 hover:text-brand-700 hover:underline">
+                                {today.summary.bankAccounts}
+                              </button>
+                            </dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-slate-600">Utilizadores activos</dt>
+                            <dd>
+                              <button type="button" onClick={() => navigateToSettings('utilizadores')} className="font-mono font-semibold text-slate-900 hover:text-brand-700 hover:underline">
+                                {today.summary.activeUsers}
+                              </button>
+                            </dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                            <dt className="text-slate-600">Tabelas &ldquo;Por confirmar&rdquo;</dt>
+                            <dd>
+                              <button type="button" onClick={() => navigateToSettings('tabelas_legais')} className={`font-mono font-semibold hover:underline ${today.summary.unconfirmedLegal > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                                {today.summary.unconfirmedLegal}
+                              </button>
+                            </dd>
+                          </div>
+                        </dl>
+                      </section>
+                    </aside>
                   </div>
                 </>
               ) : null}

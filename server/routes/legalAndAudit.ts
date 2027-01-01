@@ -466,6 +466,83 @@ router.get('/dashboard/today', requireTenant, async (req: AuthenticatedRequest, 
       }
     }
 
+    // Alertas reais do nucleo ERP avancado (migracao 015), protegidos com to_regclass
+    const [lotsTbl, chequesTbl, poTbl, invTbl] = await Promise.all([
+      client.query(`SELECT to_regclass('public.stock_lots') IS NOT NULL AS ok`),
+      client.query(`SELECT to_regclass('public.treasury_cheques') IS NOT NULL AS ok`),
+      client.query(`SELECT to_regclass('public.purchase_orders') IS NOT NULL AS ok`),
+      client.query(`SELECT to_regclass('public.stock_inventories') IS NOT NULL AS ok`),
+    ]);
+
+    if (lotsTbl.rows[0]?.ok) {
+      const expLotsRes = await client.query(
+        `SELECT count(*)::int AS c FROM stock_lots
+         WHERE qty_on_hand > 0 AND expiry_date IS NOT NULL
+           AND expiry_date <= (CURRENT_DATE + interval '30 days')`
+      );
+      const cExpLots = Number(expLotsRes.rows[0]?.c ?? 0);
+      if (cExpLots > 0) {
+        tasks.push({
+          id: 'stock-lots-expiring',
+          title: `${cExpLots} lote(s) em stock expirado(s) ou a expirar em 30 dias`,
+          detail: 'Verifique prazos de validade e rotação FIFO/FEFO em Compras > Lotes e validades.',
+          severity: 'warning',
+          targetSection: 'compras:lotes',
+        });
+      }
+    }
+
+    if (chequesTbl.rows[0]?.ok) {
+      const dueChequesRes = await client.query(
+        `SELECT count(*)::int AS c FROM treasury_cheques
+         WHERE status IN ('em_carteira', 'depositado')
+           AND due_date <= (CURRENT_DATE + interval '7 days')`
+      );
+      const cDueCheques = Number(dueChequesRes.rows[0]?.c ?? 0);
+      if (cDueCheques > 0) {
+        tasks.push({
+          id: 'treasury-cheques-due',
+          title: `${cDueCheques} cheque(s) pré-datado(s) a vencer nos próximos 7 dias`,
+          detail: 'Acompanhe depósito ou compensação em Dinheiro > Cheques.',
+          severity: 'action',
+          targetSection: 'dinheiro:cheques',
+        });
+      }
+    }
+
+    if (poTbl.rows[0]?.ok) {
+      const openPoRes = await client.query(
+        `SELECT count(*)::int AS c FROM purchase_orders
+         WHERE status IN ('approved', 'partial_received')`
+      );
+      const cOpenPo = Number(openPoRes.rows[0]?.c ?? 0);
+      if (cOpenPo > 0) {
+        tasks.push({
+          id: 'purchases-orders-open',
+          title: `${cOpenPo} encomenda(s) a fornecedor por recepcionar`,
+          detail: 'Registe entregas parciais ou totais em Compras > Encomendas.',
+          severity: 'info',
+          targetSection: 'compras:encomendas',
+        });
+      }
+    }
+
+    if (invTbl.rows[0]?.ok) {
+      const draftInvRes = await client.query(
+        `SELECT count(*)::int AS c FROM stock_inventories WHERE status = 'draft'`
+      );
+      const cDraftInv = Number(draftInvRes.rows[0]?.c ?? 0);
+      if (cDraftInv > 0) {
+        tasks.push({
+          id: 'stock-inventories-draft',
+          title: `${cDraftInv} inventário(s) físico(s) em contagem`,
+          detail: 'Conclua as contagens e confirme o acerto em Compras > Inventário.',
+          severity: 'info',
+          targetSection: 'compras:inventario',
+        });
+      }
+    }
+
     return {
       summary: {
         establishments: estCount,

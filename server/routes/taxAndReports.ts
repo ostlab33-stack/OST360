@@ -25,6 +25,7 @@ import {
   renderDocumentTemplate,
   sanitizeCsvCell,
 } from '../../shared/mozambiqueTaxReportEngine.ts';
+import { buildAtMonthlyXml } from '../../shared/attendanceHelpers.ts';
 import { formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import type { IspcActivityType, ModuleKey, TaxRegime } from '../../shared/constants.ts';
 import {
@@ -318,7 +319,7 @@ async function computeObligationFromDb(
           value: formatMzn(totalAmount),
         },
         notes: [
-          'Submissão electrónica à AT / INSS: Não integrado (exporte o mapa e anexe o comprovativo).',
+          'Submissão electrónica directa à AT / INSS (SISSMO): Actualização futura (exporte o ficheiro oficial para carregamento no portal e anexe aqui o comprovativo).',
         ],
       },
       items: runsRes.rows.map((r) => ({
@@ -662,9 +663,9 @@ router.get('/taxes/overview', requireTenant, requirePermission('impostos', 'can_
       obligations: obligationsRes.rows,
       unconfirmedLegalCount: Number(unconfirmedRes.rows[0]?.c ?? 0),
       integrations: {
-        atSubmission: 'Não integrado',
-        inssSubmission: 'Não integrado',
-        saftExport: 'Por confirmar (estrutura oficial não obrigatória)',
+        atSubmission: 'Actualização futura (exportação mensal e-Declaração disponível)',
+        inssSubmission: 'Actualização futura (carregamento manual no SISSMO)',
+        saftExport: 'Exportação mensal e-Declaração XML/XLSX/CSV (Aviso 40/AT/DGI/2025)',
       },
     };
   });
@@ -1224,7 +1225,7 @@ router.get('/reports/overview', requireTenant, requirePermission('relatorios', '
       templates: templatesRes.rows,
       documents: docsRes.rows,
       allowedVariables: ALLOWED_TEMPLATE_VARIABLES,
-      digitalSignatureStatus: 'Assinatura interna (Entidade certificadora qualificada Lei 3/2017: Não integrado)',
+      digitalSignatureStatus: 'Assinatura interna com QR (Certificação qualificada Lei 3/2017 / SCDM: Actualização futura)',
     };
   });
 
@@ -1358,9 +1359,11 @@ router.post('/reports/templates', requireTenant, requirePermission('relatorios',
       return r.rows[0];
     });
     res.status(201).json(created);
-  } catch (err) {
+  } catch (err: unknown) {
+    const code = (err as { code?: string }).code;
     const msg = err instanceof Error ? err.message : 'Erro ao criar modelo.';
-    res.status(msg.includes('unique') ? 409 : 400).json({ error: msg.includes('unique') ? 'Já existe um modelo com esse código.' : msg });
+    const isDup = code === '23505' || msg.includes('unique');
+    res.status(isDup ? 409 : 400).json({ error: isDup ? 'Já existe um modelo com esse código.' : msg });
   }
 });
 
@@ -1371,38 +1374,45 @@ router.patch('/reports/templates/:id', requireTenant, requirePermission('relator
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
   const t = req.tenant!;
 
-  const updated = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    const cur = await client.query(`SELECT * FROM document_templates WHERE id = $1`, [id]);
-    if (!cur.rowCount) return null;
-    const old = cur.rows[0];
-    const r = await client.query(
-      `UPDATE document_templates
-       SET name = $2, category = $3, body_template = $4, footer_text = $5, is_active = $6
-       WHERE id = $1 RETURNING *`,
-      [
-        id,
-        parsed.data.name ?? old.name,
-        parsed.data.category ?? old.category,
-        parsed.data.bodyTemplate ?? old.body_template,
-        parsed.data.footerText !== undefined ? parsed.data.footerText : old.footer_text,
-        parsed.data.isActive !== undefined ? parsed.data.isActive : old.is_active,
-      ]
-    );
-    await writeAuditLog(client, {
-      companyId: t.companyId,
-      actorMembershipId: t.membershipId,
-      actorEmail: t.email,
-      action: 'document_template.update',
-      entityType: 'document_template',
-      entityId: id,
-      after: { name: r.rows[0].name, is_active: r.rows[0].is_active },
-      ipPrefix: req.ipPrefix,
-      requestId: req.requestId,
+  try {
+    const updated = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const cur = await client.query(`SELECT * FROM document_templates WHERE id = $1`, [id]);
+      if (!cur.rowCount) return null;
+      const old = cur.rows[0];
+      const r = await client.query(
+        `UPDATE document_templates
+         SET name = $2, category = $3, body_template = $4, footer_text = $5, is_active = $6
+         WHERE id = $1 RETURNING *`,
+        [
+          id,
+          parsed.data.name ?? old.name,
+          parsed.data.category ?? old.category,
+          parsed.data.bodyTemplate ?? old.body_template,
+          parsed.data.footerText !== undefined ? parsed.data.footerText : old.footer_text,
+          parsed.data.isActive !== undefined ? parsed.data.isActive : old.is_active,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'document_template.update',
+        entityType: 'document_template',
+        entityId: id,
+        after: { name: r.rows[0].name, is_active: r.rows[0].is_active },
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return r.rows[0];
     });
-    return r.rows[0];
-  });
-  if (!updated) return res.status(404).json({ error: 'Modelo não encontrado.' });
-  res.json(updated);
+    if (!updated) return res.status(404).json({ error: 'Modelo não encontrado.' });
+    res.json(updated);
+  } catch (err: unknown) {
+    const code = (err as { code?: string }).code;
+    const msg = err instanceof Error ? err.message : 'Erro ao actualizar modelo.';
+    const isDup = code === '23505' || msg.includes('unique');
+    res.status(isDup ? 409 : 400).json({ error: isDup ? 'Já existe um modelo com esse código.' : msg });
+  }
 });
 
 router.post('/reports/documents', requireTenant, requirePermission('relatorios', 'can_export'), async (req: AuthenticatedRequest, res) => {
@@ -1568,6 +1578,215 @@ router.get('/reports/verify/:code', requireTenant, requirePermission('relatorios
     return res.status(404).json({ valid: false, error: 'Código de verificação não encontrado nesta empresa.' });
   }
   res.json({ valid: true, document: doc });
+});
+
+// Exportação mensal de facturas electrónicas para portal e-Declaração da AT
+// Referência: Aviso n.º 40/AT/DGI/2025 (27/03/2025, art. 27.º CIVA — Regime Geral)
+router.get('/sales/export-at-monthly', requireTenant, requirePermission('vendas', 'can_export'), async (req: AuthenticatedRequest, res) => {
+  const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
+    ? req.query.month
+    : new Date().toISOString().slice(0, 7);
+  const rawFormat = String(req.query.format ?? 'xml').trim().toLowerCase();
+  const format = rawFormat === 'xlsx' ? 'xlsx' : rawFormat === 'csv' ? 'csv' : 'xml';
+  const t = req.tenant!;
+
+  const [yStr, mStr] = month.split('-');
+  const year = Number(yStr);
+  const mon = Number(mStr);
+  const startDate = `${month}-01`;
+  const lastDay = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
+  // Prazo típico: fim do mês seguinte
+  const deadlineDate = new Date(Date.UTC(year, mon + 1, 0)).toISOString().slice(0, 10);
+
+  try {
+    const payload = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const [compRes, docsRes] = await Promise.all([
+        client.query<{ name: string; nuit: string; tax_regime: string }>(
+          `SELECT name, nuit, tax_regime FROM companies WHERE id = $1`,
+          [t.companyId]
+        ),
+        client.query<{
+          doc_number: string;
+          doc_type: string;
+          issue_date: string;
+          status: string;
+          currency: string;
+          subtotal: string;
+          tax_total: string;
+          grand_total: string;
+          customer_name: string;
+          customer_nuit: string | null;
+        }>(
+          `SELECT COALESCE(s.doc_number, s.doc_type) AS doc_number,
+                  s.doc_type,
+                  s.issue_date::text AS issue_date,
+                  s.status,
+                  s.currency,
+                  s.subtotal,
+                  s.tax_total,
+                  s.grand_total,
+                  c.name AS customer_name,
+                  c.nuit AS customer_nuit
+           FROM sales_documents s
+           JOIN customers c ON c.id = s.customer_id
+           WHERE s.status IN ('issued', 'void_by_credit')
+             AND s.doc_type IN ('factura', 'factura_recibo', 'talao_venda', 'nota_credito', 'nota_debito')
+             AND s.issue_date BETWEEN $1 AND $2
+           ORDER BY s.issue_date ASC, s.doc_number ASC`,
+          [startDate, endDate]
+        ),
+      ]);
+
+      const company = compRes.rows[0];
+      if (!company) throw new Error('Empresa não encontrada.');
+
+      const invoices = docsRes.rows.map((r) => ({
+        docNumber: r.doc_number,
+        docType: r.doc_type,
+        issueDate: r.issue_date,
+        customerName: r.customer_name,
+        customerNuit: r.customer_nuit,
+        subtotal: Number(r.subtotal),
+        taxTotal: Number(r.tax_total),
+        grandTotal: Number(r.grand_total),
+        currency: r.currency || 'MZN',
+        status: r.status,
+      }));
+
+      const missingNuitCount = invoices.filter(
+        (i) => !i.customerNuit || !/^\d{9}$/.test(i.customerNuit)
+      ).length;
+
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'sales.export_at_monthly',
+        entityType: 'sales_documents',
+        entityId: null,
+        after: { month, format, documentsCount: invoices.length, missingNuitCount, taxRegime: company.tax_regime },
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+
+      return { company, invoices, missingNuitCount };
+    });
+
+    const warnings: string[] = [];
+    if (payload.company.tax_regime === 'ispc') {
+      warnings.push('Empresa em regime ISPC: comunicação mensal ao abrigo do Aviso 40/AT/DGI/2025 aplica-se ao Regime Geral (ISPC isento).');
+    }
+    if (payload.missingNuitCount > 0) {
+      warnings.push(`${payload.missingNuitCount} documento(s) com NUIT de cliente em falta ou inválido.`);
+    }
+
+    const filenameBase = `eDeclaracao_AT_${payload.company.nuit}_${month}`;
+    let fileBuffer: Buffer;
+    let contentType: string;
+    let extension: string;
+
+    if (format === 'xlsx') {
+      const wb = new ExcelJS.Workbook();
+      wb.creator = 'OST Business360';
+      const ws = wb.addWorksheet('Comunicacao_Mensal_AT');
+      ws.columns = [
+        { header: 'NUIT Emitente', key: 'emitter_nuit', width: 16 },
+        { header: 'Nº Documento', key: 'doc_number', width: 22 },
+        { header: 'Tipo', key: 'doc_type', width: 18 },
+        { header: 'Data Emissão', key: 'issue_date', width: 14 },
+        { header: 'Estado', key: 'status', width: 14 },
+        { header: 'Cliente', key: 'customer_name', width: 32 },
+        { header: 'NUIT Cliente', key: 'customer_nuit', width: 16 },
+        { header: 'Moeda', key: 'currency', width: 10 },
+        { header: 'Base Tributável', key: 'subtotal', width: 16 },
+        { header: 'IVA', key: 'tax_total', width: 14 },
+        { header: 'Total', key: 'grand_total', width: 16 },
+      ];
+      ws.getRow(1).font = { bold: true };
+      for (const inv of payload.invoices) {
+        ws.addRow({
+          emitter_nuit: payload.company.nuit,
+          doc_number: inv.docNumber,
+          doc_type: inv.docType,
+          issue_date: inv.issueDate,
+          status: inv.status,
+          customer_name: inv.customerName,
+          customer_nuit: inv.customerNuit ?? '',
+          currency: inv.currency,
+          subtotal: inv.subtotal,
+          tax_total: inv.taxTotal,
+          grand_total: inv.grandTotal,
+        });
+      }
+      fileBuffer = Buffer.from(await wb.xlsx.writeBuffer());
+      contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      extension = 'xlsx';
+    } else if (format === 'csv') {
+      const headers = [
+        'NUIT_Emitente',
+        'Numero_Documento',
+        'Tipo',
+        'Data_Emissao',
+        'Estado',
+        'Cliente',
+        'NUIT_Cliente',
+        'Moeda',
+        'Base_Tributavel',
+        'IVA',
+        'Total',
+      ];
+      const lines = [
+        headers.join(';'),
+        ...payload.invoices.map((inv) =>
+          [
+            sanitizeCsvCell(payload.company.nuit),
+            sanitizeCsvCell(inv.docNumber),
+            sanitizeCsvCell(inv.docType),
+            sanitizeCsvCell(inv.issueDate),
+            sanitizeCsvCell(inv.status),
+            sanitizeCsvCell(inv.customerName),
+            sanitizeCsvCell(inv.customerNuit ?? ''),
+            sanitizeCsvCell(inv.currency),
+            inv.subtotal.toFixed(2),
+            inv.taxTotal.toFixed(2),
+            inv.grandTotal.toFixed(2),
+          ].join(';')
+        ),
+      ];
+      fileBuffer = Buffer.from(`\uFEFF${lines.join('\n')}\n`, 'utf8');
+      contentType = 'text/csv; charset=utf-8';
+      extension = 'csv';
+    } else {
+      const xml = buildAtMonthlyXml({
+        companyName: payload.company.name,
+        companyNuit: payload.company.nuit,
+        taxRegime: payload.company.tax_regime,
+        month,
+        generatedAtIso: new Date().toISOString(),
+        invoices: payload.invoices,
+      });
+      fileBuffer = Buffer.from(xml, 'utf8');
+      contentType = 'application/xml; charset=utf-8';
+      extension = 'xml';
+    }
+
+    if (fileBuffer.length > 2 * 1024 * 1024) {
+      warnings.push('Ficheiro excede 2 MB (limite típico do portal e-Declaração AT). Considere dividir ou exportar em CSV.');
+    }
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${filenameBase}.${extension}"`);
+    res.setHeader('X-AT-Deadline', deadlineDate);
+    res.setHeader('X-AT-Document-Count', String(payload.invoices.length));
+    res.setHeader('X-AT-Missing-NUIT-Count', String(payload.missingNuitCount));
+    if (warnings.length > 0) {
+      res.setHeader('X-AT-Warnings', encodeURIComponent(warnings.join(' | ')));
+    }
+    return res.send(fileBuffer);
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao exportar e-Declaração AT.' });
+  }
 });
 
 export default router;

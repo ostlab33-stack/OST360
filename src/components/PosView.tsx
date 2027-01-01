@@ -10,6 +10,7 @@ import {
   Lock,
   Minus,
   Monitor,
+  Pencil,
   Plus,
   Printer,
   Receipt,
@@ -45,6 +46,7 @@ interface PosRegisterRow {
   treasury_account_id: string | null;
   treasury_account_name: string | null;
   default_doc_type: PosDocType;
+  is_active?: boolean;
   open_shift_id: string | null;
 }
 
@@ -262,24 +264,42 @@ export function PosView({ session }: { session: SessionContext }) {
     warehouse_id: '',
     default_doc_type: 'factura_recibo' as PosDocType,
   });
+  const [editingRegister, setEditingRegister] = useState<PosRegisterRow | null>(null);
+  const [editRegForm, setEditRegForm] = useState({
+    code: '',
+    name: '',
+    warehouse_id: '',
+    default_doc_type: 'factura_recibo' as PosDocType,
+    is_active: true,
+  });
+
+  const activeRegisters = useMemo(
+    () => registers.filter((r) => r.is_active !== false),
+    [registers]
+  );
 
   const selectedRegister = useMemo(
-    () => registers.find((r) => r.id === selectedRegisterId) ?? registers[0] ?? null,
-    [registers, selectedRegisterId]
+    () => activeRegisters.find((r) => r.id === selectedRegisterId) ?? activeRegisters[0] ?? null,
+    [activeRegisters, selectedRegisterId]
   );
 
   const loadPosData = useCallback(async (regIdOverride?: string) => {
     setLoading(true);
     try {
-      const regList = await apiRequest<PosRegisterRow[]>('/api/pos/registers');
+      const regList = await apiRequest<PosRegisterRow[]>('/api/pos/registers?include_inactive=1');
       setRegisters(regList);
+      const activeList = regList.filter((r) => r.is_active !== false);
 
-      const targetRegId = regIdOverride || selectedRegisterId || regList[0]?.id || '';
-      if (targetRegId && targetRegId !== selectedRegisterId) {
+      const targetRegId = regIdOverride && activeList.some((r) => r.id === regIdOverride)
+        ? regIdOverride
+        : activeList.some((r) => r.id === selectedRegisterId)
+          ? selectedRegisterId
+          : activeList[0]?.id || '';
+      if (targetRegId !== selectedRegisterId) {
         setSelectedRegisterId(targetRegId);
       }
 
-      const targetReg = regList.find((r) => r.id === targetRegId) ?? regList[0] ?? null;
+      const targetReg = activeList.find((r) => r.id === targetRegId) ?? activeList[0] ?? null;
       if (targetReg) {
         setDocType(targetReg.default_doc_type);
       }
@@ -454,6 +474,50 @@ export function PosView({ session }: { session: SessionContext }) {
       await loadPosData(created.id);
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao criar caixa POS.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpdateRegister(e: FormEvent) {
+    e.preventDefault();
+    if (!editingRegister) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await apiRequest(`/api/pos/registers/${editingRegister.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          code: editRegForm.code,
+          name: editRegForm.name,
+          warehouse_id: editRegForm.warehouse_id || null,
+          default_doc_type: editRegForm.default_doc_type,
+          is_active: editRegForm.is_active,
+        }),
+      });
+      setEditingRegister(null);
+      setMessage({ tone: 'success', text: 'Caixa POS actualizada.' });
+      await loadPosData();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar caixa POS.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleRegisterActive(reg: PosRegisterRow) {
+    setBusy(true);
+    setMessage(null);
+    const nextActive = reg.is_active === false;
+    try {
+      await apiRequest(`/api/pos/registers/${reg.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: nextActive }),
+      });
+      setMessage({ tone: 'success', text: nextActive ? `Caixa ${reg.code} reactivada.` : `Caixa ${reg.code} desactivada.` });
+      await loadPosData();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao alterar estado da caixa.' });
     } finally {
       setBusy(false);
     }
@@ -674,10 +738,10 @@ export function PosView({ session }: { session: SessionContext }) {
             {/* BALCÃO DE VENDA */}
             {activeTab === 'balcao' && (
               <>
-                {registers.length === 0 ? (
+                {activeRegisters.length === 0 ? (
                   <EmptyState
-                    title="Nenhuma caixa POS configurada"
-                    description="Crie a primeira caixa POS (ex.: CAIXA01 — Balcão Principal) para começar a vender."
+                    title="Nenhuma caixa POS activa"
+                    description="Crie ou reactive uma caixa POS (ex.: CAIXA01 — Balcão Principal) para começar a vender."
                     action={
                       <button
                         type="button"
@@ -703,7 +767,7 @@ export function PosView({ session }: { session: SessionContext }) {
                             }}
                             className="px-3 py-1.5 text-sm font-medium border border-slate-300 rounded-lg min-h-[38px]"
                           >
-                            {registers.map((r) => (
+                            {activeRegisters.map((r) => (
                               <option key={r.id} value={r.id}>
                                 {r.code} — {r.name} {r.open_shift_id ? '(Aberta)' : '(Fechada)'}
                               </option>
@@ -1217,18 +1281,53 @@ export function PosView({ session }: { session: SessionContext }) {
                           <th className="text-left px-4 py-3 font-semibold">Armazém</th>
                           <th className="text-left px-4 py-3 font-semibold">Documento padrão</th>
                           <th className="text-left px-4 py-3 font-semibold">Estado</th>
+                          {perms?.can_edit && <th className="text-right px-4 py-3 font-semibold">Acções</th>}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {registers.map((r) => (
-                          <tr key={r.id}>
+                          <tr key={r.id} className={r.is_active === false ? 'opacity-60' : ''}>
                             <td className="px-4 py-3 font-mono text-xs font-semibold">{r.code}</td>
                             <td className="px-4 py-3 font-medium text-slate-900">{r.name}</td>
                             <td className="px-4 py-3 text-xs text-slate-600">{r.warehouse_name ?? 'Padrão'}</td>
                             <td className="px-4 py-3 text-xs text-slate-600">{SALES_DOC_LABELS[r.default_doc_type]}</td>
                             <td className="px-4 py-3 text-xs font-medium">
-                              {r.open_shift_id ? <span className="text-emerald-700">Turno aberto</span> : <span className="text-slate-500">Fechada</span>}
+                              {r.is_active === false ? (
+                                <span className="text-slate-500">Inactiva</span>
+                              ) : r.open_shift_id ? (
+                                <span className="text-emerald-700">Turno aberto</span>
+                              ) : (
+                                <span className="text-slate-600">Activa (Fechada)</span>
+                              )}
                             </td>
+                            {perms?.can_edit && (
+                              <td className="px-4 py-3 text-right text-xs space-x-3 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingRegister(r);
+                                    setEditRegForm({
+                                      code: r.code,
+                                      name: r.name,
+                                      warehouse_id: r.warehouse_id ?? '',
+                                      default_doc_type: r.default_doc_type,
+                                      is_active: r.is_active !== false,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 font-medium text-brand-700 hover:underline"
+                                >
+                                  <Pencil className="w-3 h-3" /> Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleToggleRegisterActive(r)}
+                                  className="font-medium text-slate-600 hover:underline"
+                                >
+                                  {r.is_active === false ? 'Reactivar' : 'Desactivar'}
+                                </button>
+                              </td>
+                            )}
                           </tr>
                         ))}
                       </tbody>
@@ -1240,6 +1339,53 @@ export function PosView({ session }: { session: SessionContext }) {
           </>
         )}
       </div>
+
+      {/* Modal Editar Caixa POS */}
+      {editingRegister && (
+        <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4 print:hidden">
+          <form onSubmit={(e) => void handleUpdateRegister(e)} className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900">Editar caixa — {editingRegister.code}</h3>
+              <button type="button" onClick={() => setEditingRegister(null)}><X className="w-4 h-4 text-slate-500" /></button>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <label className="block text-xs font-medium text-slate-700">
+                Código
+                <input required value={editRegForm.code} onChange={(e) => setEditRegForm({ ...editRegForm, code: e.target.value })} className="mt-1 w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg min-h-[40px]" />
+              </label>
+              <label className="col-span-2 block text-xs font-medium text-slate-700">
+                Documento padrão
+                <select value={editRegForm.default_doc_type} onChange={(e) => setEditRegForm({ ...editRegForm, default_doc_type: e.target.value as PosDocType })} className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]">
+                  <option value="factura_recibo">Factura-recibo</option>
+                  <option value="talao_venda">Talão de venda</option>
+                </select>
+              </label>
+            </div>
+            <label className="block text-xs font-medium text-slate-700">
+              Nome do ponto de venda
+              <input required value={editRegForm.name} onChange={(e) => setEditRegForm({ ...editRegForm, name: e.target.value })} className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]" />
+            </label>
+            {warehouses.length > 0 && (
+              <label className="block text-xs font-medium text-slate-700">
+                Armazém de baixa de stock
+                <select value={editRegForm.warehouse_id} onChange={(e) => setEditRegForm({ ...editRegForm, warehouse_id: e.target.value })} className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg min-h-[40px]">
+                  {warehouses.map((w) => (
+                    <option key={w.id} value={w.id}>{w.code} — {w.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="flex items-center gap-2 text-xs text-slate-700">
+              <input type="checkbox" checked={editRegForm.is_active} onChange={(e) => setEditRegForm({ ...editRegForm, is_active: e.target.checked })} />
+              Caixa activa
+            </label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingRegister(null)} className="px-4 py-2 text-xs border border-slate-300 rounded-lg">Cancelar</button>
+              <button type="submit" disabled={busy} className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg">Guardar alterações</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Modal Abrir Turno */}
       {showOpenShiftModal && selectedRegister && (

@@ -404,6 +404,72 @@ router.post('/establishments', requireTenant, requirePermission('definicoes', 'c
   }
 });
 
+router.patch('/establishments/:id', requireTenant, requirePermission('definicoes', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res.status(400).json({ error: 'Identificador inválido.' });
+  }
+  const parsed = establishmentSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  }
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(`SELECT * FROM establishments WHERE id = $1`, [id]);
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      const nextHq = d.is_headquarters !== undefined ? Boolean(d.is_headquarters) : Boolean(before.is_headquarters);
+      if (d.is_headquarters === true) {
+        await client.query(`UPDATE establishments SET is_headquarters = false WHERE company_id = $1 AND id <> $2`, [t.companyId, id]);
+      }
+      const r = await client.query(
+        `UPDATE establishments
+         SET code = COALESCE($2, code),
+             name = COALESCE($3, name),
+             address = CASE WHEN $4::boolean THEN $5 ELSE address END,
+             province = CASE WHEN $6::boolean THEN $7 ELSE province END,
+             is_headquarters = $8,
+             is_active = COALESCE($9, is_active)
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          d.code ?? null,
+          d.name ?? null,
+          d.address !== undefined,
+          d.address ?? null,
+          d.province !== undefined,
+          d.province ?? null,
+          nextHq,
+          d.is_active ?? null,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'establishment.update',
+        entityType: 'establishments',
+        entityId: id,
+        before,
+        after: r.rows[0],
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Estabelecimento não encontrado.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') {
+      return res.status(409).json({ error: 'Já existe um estabelecimento com este código.' });
+    }
+    return res.status(500).json({ error: 'Erro ao actualizar estabelecimento.' });
+  }
+});
+
 // --- Contas bancarias / carteiras moveis ---
 router.get('/bank-accounts', requireTenant, requirePermission('definicoes', 'can_view'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
@@ -461,6 +527,84 @@ router.post('/bank-accounts', requireTenant, requirePermission('definicoes', 'ca
   }
 });
 
+router.patch('/bank-accounts/:id', requireTenant, requirePermission('definicoes', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res.status(400).json({ error: 'Identificador inválido.' });
+  }
+  const parsed = bankAccountSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  }
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const accountEnc = d.account_number ? encryptSensitive(d.account_number) : null;
+    const last4 = d.account_number ? d.account_number.replace(/\s+/g, '').slice(-4) : null;
+    const nibEnc = d.nib !== undefined ? (d.nib ? encryptSensitive(d.nib) : null) : null;
+    const ibanEnc = d.iban !== undefined ? (d.iban ? encryptSensitive(d.iban) : null) : null;
+
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(
+        `SELECT id, company_id, bank_name, account_type, currency, account_last4, is_default, is_active, created_at
+         FROM company_bank_accounts WHERE id = $1`,
+        [id]
+      );
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      if (d.is_default === true) {
+        await client.query(`UPDATE company_bank_accounts SET is_default = false WHERE company_id = $1 AND id <> $2`, [t.companyId, id]);
+      }
+      const r = await client.query(
+        `UPDATE company_bank_accounts
+         SET bank_name = COALESCE($2, bank_name),
+             account_type = COALESCE($3, account_type),
+             currency = COALESCE($4, currency),
+             account_number_enc = COALESCE($5, account_number_enc),
+             account_last4 = COALESCE($6, account_last4),
+             nib_enc = CASE WHEN $7::boolean THEN $8 ELSE nib_enc END,
+             iban_enc = CASE WHEN $9::boolean THEN $10 ELSE iban_enc END,
+             is_default = COALESCE($11, is_default),
+             is_active = COALESCE($12, is_active)
+         WHERE id = $1
+         RETURNING id, company_id, bank_name, account_type, currency, account_last4, is_default, is_active, created_at`,
+        [
+          id,
+          d.bank_name ?? null,
+          d.account_type ?? null,
+          d.currency ? d.currency.toUpperCase() : null,
+          accountEnc,
+          last4,
+          d.nib !== undefined,
+          nibEnc,
+          d.iban !== undefined,
+          ibanEnc,
+          d.is_default ?? null,
+          d.is_active ?? null,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'bank_account.update',
+        entityType: 'company_bank_accounts',
+        entityId: id,
+        before,
+        after: r.rows[0],
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Conta bancária não encontrada.' });
+    return res.json(out);
+  } catch (err) {
+    console.error('Erro ao actualizar conta bancária:', err);
+    return res.status(500).json({ error: 'Erro ao actualizar conta bancária.' });
+  }
+});
+
 // --- Departamentos, Cargos, Centros de Custo ---
 router.get('/departments', requireTenant, requirePermission('definicoes', 'can_view'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
@@ -502,6 +646,56 @@ router.post('/departments', requireTenant, requirePermission('definicoes', 'can_
       return res.status(409).json({ error: 'Já existe um departamento com este código.' });
     }
     return res.status(500).json({ error: 'Erro ao criar departamento.' });
+  }
+});
+
+router.patch('/departments/:id', requireTenant, requirePermission('definicoes', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res.status(400).json({ error: 'Identificador inválido.' });
+  }
+  const parsed = departmentSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  }
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(`SELECT * FROM departments WHERE id = $1`, [id]);
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      const r = await client.query(
+        `UPDATE departments
+         SET code = COALESCE($2, code),
+             name = COALESCE($3, name),
+             parent_id = CASE WHEN $4 THEN $5 ELSE parent_id END,
+             is_active = COALESCE($6, is_active)
+         WHERE id = $1
+         RETURNING *`,
+        [id, d.code ?? null, d.name ?? null, d.parent_id !== undefined, d.parent_id ?? null, d.is_active ?? null]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'department.update',
+        entityType: 'departments',
+        entityId: id,
+        before,
+        after: r.rows[0],
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Departamento não encontrado.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') {
+      return res.status(409).json({ error: 'Já existe um departamento com este código.' });
+    }
+    return res.status(500).json({ error: 'Erro ao actualizar departamento.' });
   }
 });
 
@@ -555,6 +749,66 @@ router.post('/job-titles', requireTenant, requirePermission('definicoes', 'can_c
   }
 });
 
+router.patch('/job-titles/:id', requireTenant, requirePermission('definicoes', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res.status(400).json({ error: 'Identificador inválido.' });
+  }
+  const parsed = jobTitleSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  }
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(`SELECT * FROM job_titles WHERE id = $1`, [id]);
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      const r = await client.query(
+        `UPDATE job_titles
+         SET code = COALESCE($2, code),
+             name = COALESCE($3, name),
+             department_id = CASE WHEN $4 THEN $5 ELSE department_id END,
+             category_level = CASE WHEN $6 THEN $7 ELSE category_level END,
+             is_active = COALESCE($8, is_active)
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          d.code ?? null,
+          d.name ?? null,
+          d.department_id !== undefined,
+          d.department_id ?? null,
+          d.category_level !== undefined,
+          d.category_level ?? null,
+          d.is_active ?? null,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'job_title.update',
+        entityType: 'job_titles',
+        entityId: id,
+        before,
+        after: r.rows[0],
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Cargo não encontrado.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') {
+      return res.status(409).json({ error: 'Já existe um cargo com este código.' });
+    }
+    return res.status(500).json({ error: 'Erro ao actualizar cargo.' });
+  }
+});
+
 router.get('/cost-centers', requireTenant, requirePermission('definicoes', 'can_view'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
   const rows = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
@@ -595,6 +849,55 @@ router.post('/cost-centers', requireTenant, requirePermission('definicoes', 'can
       return res.status(409).json({ error: 'Já existe um centro de custo com este código.' });
     }
     return res.status(500).json({ error: 'Erro ao criar centro de custo.' });
+  }
+});
+
+router.patch('/cost-centers/:id', requireTenant, requirePermission('definicoes', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res.status(400).json({ error: 'Identificador inválido.' });
+  }
+  const parsed = costCenterSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  }
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(`SELECT * FROM cost_centers WHERE id = $1`, [id]);
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      const r = await client.query(
+        `UPDATE cost_centers
+         SET code = COALESCE($2, code),
+             name = COALESCE($3, name),
+             is_active = COALESCE($4, is_active)
+         WHERE id = $1
+         RETURNING *`,
+        [id, d.code ?? null, d.name ?? null, d.is_active ?? null]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'cost_center.update',
+        entityType: 'cost_centers',
+        entityId: id,
+        before,
+        after: r.rows[0],
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Centro de custo não encontrado.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') {
+      return res.status(409).json({ error: 'Já existe um centro de custo com este código.' });
+    }
+    return res.status(500).json({ error: 'Erro ao actualizar centro de custo.' });
   }
 });
 

@@ -135,6 +135,7 @@ export function PayrollView({
     subject_to_inss: false,
     is_regular: true,
   });
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
 
   // Mapas e declaracao anual
   const [mapRunId, setMapRunId] = useState<string>('');
@@ -258,10 +259,20 @@ export function PayrollView({
     e.preventDefault();
     setMessage(null);
     try {
-      await apiRequest('/api/payroll/items', {
-        method: 'POST',
-        body: JSON.stringify(itemForm),
-      });
+      if (editingItemId) {
+        await apiRequest(`/api/payroll/items/${editingItemId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(itemForm),
+        });
+        setMessage({ tone: 'success', text: 'Rubrica actualizada.' });
+      } else {
+        await apiRequest('/api/payroll/items', {
+          method: 'POST',
+          body: JSON.stringify(itemForm),
+        });
+        setMessage({ tone: 'success', text: 'Rubrica criada.' });
+      }
+      setEditingItemId(null);
       setItemForm({
         code: '',
         name: '',
@@ -271,10 +282,24 @@ export function PayrollView({
         subject_to_inss: false,
         is_regular: true,
       });
-      setMessage({ tone: 'success', text: 'Rubrica criada.' });
       await loadRunsAndItems();
     } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao criar rubrica.' });
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao guardar rubrica.' });
+    }
+  }
+
+  async function handleToggleItemActive(item: PayrollItemRecord) {
+    setMessage(null);
+    try {
+      const next = !item.is_active;
+      await apiRequest(`/api/payroll/items/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: next }),
+      });
+      setMessage({ tone: 'success', text: next ? 'Rubrica reactivada.' : 'Rubrica desactivada.' });
+      await loadRunsAndItems();
+    } catch (err) {
+      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao actualizar rubrica.' });
     }
   }
 
@@ -652,7 +677,7 @@ export function PayrollView({
             {perms?.can_create && (
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <h3 className="text-sm font-semibold text-slate-900">Nova rubrica salarial</h3>
+                  <h3 className="text-sm font-semibold text-slate-900">{editingItemId ? 'Editar rubrica salarial' : 'Nova rubrica salarial'}</h3>
                   <button
                     type="button"
                     onClick={() => void handleSeedDefaultItems()}
@@ -732,12 +757,34 @@ export function PayrollView({
                     />
                     Carácter regular
                   </label>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]"
-                  >
-                    Criar rubrica
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      className="flex-1 px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[40px]"
+                    >
+                      {editingItemId ? 'Guardar alterações' : 'Criar rubrica'}
+                    </button>
+                    {editingItemId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingItemId(null);
+                          setItemForm({
+                            code: '',
+                            name: '',
+                            item_type: 'subsidio',
+                            kind: 'earning',
+                            subject_to_irps: true,
+                            subject_to_inss: false,
+                            is_regular: true,
+                          });
+                        }}
+                        className="px-3 py-2 text-xs border border-slate-300 rounded-lg min-h-[40px]"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
                 </form>
               </div>
             )}
@@ -757,16 +804,48 @@ export function PayrollView({
                       <th className="text-left px-4 py-3 font-semibold">Natureza</th>
                       <th className="text-left px-4 py-3 font-semibold">IRPS</th>
                       <th className="text-left px-4 py-3 font-semibold">INSS</th>
+                      <th className="text-left px-4 py-3 font-semibold">Estado</th>
+                      {perms?.can_edit && <th className="text-right px-4 py-3 font-semibold">Acções</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {items.map((item) => (
-                      <tr key={item.id}>
+                      <tr key={item.id} className={!item.is_active ? 'opacity-60' : ''}>
                         <td className="px-4 py-3 font-mono text-xs text-slate-800">{item.code}</td>
                         <td className="px-4 py-3 text-slate-900 font-medium">{item.name}</td>
                         <td className="px-4 py-3 text-slate-700">{item.kind === 'earning' ? 'Abono (+)' : 'Desconto (−)'}</td>
                         <td className="px-4 py-3 text-xs text-slate-700">{item.subject_to_irps ? 'Sujeito' : 'Isento'}</td>
                         <td className="px-4 py-3 text-xs text-slate-700">{item.subject_to_inss ? 'Sujeito' : 'Isento'}</td>
+                        <td className="px-4 py-3 text-xs">{item.is_active ? 'Activa' : 'Inactiva'}</td>
+                        {perms?.can_edit && (
+                          <td className="px-4 py-3 text-right whitespace-nowrap space-x-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingItemId(item.id);
+                                setItemForm({
+                                  code: item.code,
+                                  name: item.name,
+                                  item_type: item.item_type,
+                                  kind: item.kind,
+                                  subject_to_irps: item.subject_to_irps,
+                                  subject_to_inss: item.subject_to_inss,
+                                  is_regular: item.is_regular,
+                                });
+                              }}
+                              className="text-brand-700 font-medium hover:underline"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleItemActive(item)}
+                              className="text-slate-600 hover:underline"
+                            >
+                              {item.is_active ? 'Desactivar' : 'Reactivar'}
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>

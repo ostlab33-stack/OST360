@@ -1,6 +1,11 @@
 import { createPublicKey, verify, type JsonWebKey } from 'node:crypto';
 import { Router } from 'express';
-import { authSignInSchema, authSignUpSchema } from '../../shared/schemas.ts';
+import {
+  authForgotPasswordSchema,
+  authResetPasswordSchema,
+  authSignInSchema,
+  authSignUpSchema,
+} from '../../shared/schemas.ts';
 import { getPool } from '../db.ts';
 
 const router = Router();
@@ -105,6 +110,25 @@ async function sendResendEmail(
   }
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function validateSafeHttpUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 export const emailWebhookRouter = Router();
 
 emailWebhookRouter.post('/', async (req, res) => {
@@ -132,12 +156,13 @@ emailWebhookRouter.post('/', async (req, res) => {
       await sendResendEmail(
         email,
         subject,
-        `<div style="font-family:Arial,sans-serif;color:#0f172a"><h1>OST Business360</h1><p>Use o código abaixo:</p><p style="font-size:32px;font-weight:bold;letter-spacing:6px">${code}</p><p>Este código expira em breve.</p></div>`
+        `<div style="font-family:Arial,sans-serif;color:#0f172a"><h1>OST Business360</h1><p>Use o código abaixo:</p><p style="font-size:32px;font-weight:bold;letter-spacing:6px">${escapeHtml(code)}</p><p>Este código expira em breve.</p></div>`
       );
     } else if (payload.event_type === 'send.magic_link') {
-      const link = payload.event_data?.link_url?.trim();
-      if (!link) {
-        return res.status(400).json({ error: 'Link de autenticação ausente.' });
+      const rawLink = payload.event_data?.link_url?.trim();
+      const safeLink = rawLink ? validateSafeHttpUrl(rawLink) : null;
+      if (!safeLink) {
+        return res.status(400).json({ error: 'Link de autenticação ausente ou inválido.' });
       }
       const linkType = payload.event_data?.link_type ?? 'email-verification';
       const subject =
@@ -149,7 +174,7 @@ emailWebhookRouter.post('/', async (req, res) => {
       await sendResendEmail(
         email,
         subject,
-        `<div style="font-family:Arial,sans-serif;color:#0f172a"><h1>OST Business360</h1><p>Abra o link abaixo para continuar:</p><p><a href="${link}" style="color:#0f5c4d;font-weight:bold">Continuar</a></p><p>Se não pediu esta mensagem, ignore-a.</p></div>`
+        `<div style="font-family:Arial,sans-serif;color:#0f172a"><h1>OST Business360</h1><p>Abra o link abaixo para continuar:</p><p><a href="${escapeHtml(safeLink)}" style="color:#0f5c4d;font-weight:bold">Continuar</a></p><p>Se não pediu esta mensagem, ignore-a.</p></div>`
       );
     } else {
       return res.status(400).json({ error: 'Evento de autenticação não suportado.' });
@@ -514,84 +539,102 @@ router.post('/exchange-verifier', async (req, res) => {
   }
 });
 
-router.post('/exchange-verifier', async (req, res) => {
-  const verifier = typeof req.body?.verifier === 'string' ? req.body.verifier.trim() : '';
-  if (!verifier || verifier.length > 1024) {
-    return res.status(400).json({ error: 'Verificador de sessão inválido.' });
+router.post('/request-password-reset', async (req, res) => {
+  const parsed = authForgotPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Informe um e-mail válido.' });
+  }
+  const hasResend = Boolean(process.env.RESEND_API_KEY?.trim() && process.env.RESEND_FROM_EMAIL?.trim());
+  if (!hasResend) {
+    return res.status(503).json({
+      error: 'O envio automático de e-mails de recuperação ainda não está configurado neste ambiente. Contacte o administrador da empresa.',
+    });
   }
   const origin = resolveRequestOrigin(req);
-  const sessionUrl = getValidatedAuthTarget(`/get-session?neon_auth_session_verifier=${encodeURIComponent(verifier)}`);
-  if (!sessionUrl) {
-    return res.status(503).json({ error: 'Neon Auth não configurado.' });
-  }
+  const endpoints = ['/request-password-reset', '/forget-password'];
+  let configured = false;
   try {
-    const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
-    const sessionResp = await fetch(sessionUrl, {
-      method: 'GET',
-      headers: {
-        Origin: origin,
-        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-      },
-    });
-    const getSetCookie = (sessionResp.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
-    const rawCookies = typeof getSetCookie === 'function' ? getSetCookie.call(sessionResp.headers) : [];
-    const fallbackCookie = sessionResp.headers.get('set-cookie');
-    const cookiePairs = (rawCookies.length > 0 ? rawCookies : fallbackCookie ? [fallbackCookie] : [])
-      .map((c) => c.split(';')[0].trim())
-      .filter(Boolean);
-    const mergedCookie = [cookieHeader, ...cookiePairs].filter(Boolean).join('; ');
-
-    const sessionData = (await sessionResp.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!sessionResp.ok) {
-      const detail =
-        (typeof sessionData.message === 'string' && sessionData.message) ||
-        (typeof sessionData.error === 'string' && sessionData.error) ||
-        `HTTP ${sessionResp.status}`;
-      console.error('Neon Auth exchange-verifier falhou:', sessionResp.status, detail);
-      return res.status(401).json({
-        error: `Não foi possível concluir o início de sessão Google (${detail}). Tente novamente ou use e-mail e palavra-passe.`,
+    for (const ep of endpoints) {
+      const target = getValidatedAuthTarget(ep);
+      if (!target) continue;
+      configured = true;
+      const upstream = await fetch(target, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: origin,
+        },
+        body: JSON.stringify({
+          email: parsed.data.email,
+          redirectTo: `${origin}/?recuperar=1`,
+        }),
       });
-    }
-
-    const sessionObj = (sessionData.session as Record<string, unknown> | undefined) ?? undefined;
-    const rawToken =
-      (typeof sessionObj?.token === 'string' && sessionObj.token) ||
-      (typeof sessionData.token === 'string' && sessionData.token) ||
-      null;
-
-    let jwt: string | null = rawToken && rawToken.split('.').length === 3 ? rawToken : null;
-
-    if (!jwt) {
-      const tokenUrl = getValidatedAuthTarget('/token');
-      if (tokenUrl) {
-        const tokenResp = await fetch(tokenUrl, {
-          method: 'GET',
-          headers: {
-            Origin: origin,
-            ...(mergedCookie ? { Cookie: mergedCookie } : {}),
-            ...(rawToken ? { Authorization: `Bearer ${rawToken}` } : {}),
-          },
-        });
-        const tokenData = (await tokenResp.json().catch(() => ({}))) as Record<string, unknown>;
-        if (typeof tokenData.token === 'string') {
-          jwt = tokenData.token;
-        }
+      if (upstream.status === 404) {
+        continue;
       }
-    }
-
-    if (!jwt) {
-      return res.status(502).json({
-        error: 'Neon Auth não devolveu um token JWT após o login Google. Verifique JWT/JWKS na Neon.',
+      if (!upstream.ok && upstream.status >= 500) {
+        console.error('Neon Auth password reset upstream error:', upstream.status);
+        return res.status(502).json({
+          error: 'Não foi possível solicitar a recuperação neste momento. Tente novamente mais tarde.',
+        });
+      }
+      // Resposta neutra para evitar enumeração de contas
+      return res.json({
+        ok: true,
+        message: 'Se existir uma conta associada a este e-mail, enviámos instruções para repor a palavra-passe.',
       });
     }
-
-    return res.json({
-      token: jwt,
-      user: sessionData.user ?? null,
+    if (!configured) {
+      return res.status(503).json({ error: 'A recuperação de palavra-passe ainda não está configurada.' });
+    }
+    return res.status(502).json({
+      error: 'Não foi possível contactar o serviço de recuperação de palavra-passe.',
     });
   } catch (err) {
-    console.error('Erro ao trocar verificador Neon Auth:', err);
-    return res.status(502).json({ error: 'Falha ao validar retorno Google no Neon Auth.' });
+    console.error('Erro ao solicitar recuperação de palavra-passe:', err);
+    return res.status(502).json({ error: 'Não foi possível solicitar a recuperação de palavra-passe.' });
+  }
+});
+
+router.post('/reset-password', async (req, res) => {
+  const parsed = authResetPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  }
+  const target = getValidatedAuthTarget('/reset-password');
+  if (!target) {
+    return res.status(503).json({ error: 'A reposição de palavra-passe ainda não está configurada.' });
+  }
+  const origin = resolveRequestOrigin(req);
+  try {
+    const upstream = await fetch(target, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: origin,
+      },
+      body: JSON.stringify({
+        token: parsed.data.token,
+        newPassword: parsed.data.newPassword,
+      }),
+    });
+    const data = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!upstream.ok) {
+      const detail =
+        (typeof data.message === 'string' && data.message) ||
+        (typeof data.error === 'string' && data.error) ||
+        'Token inválido ou expirado.';
+      return res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({
+        error: `Não foi possível repor a palavra-passe (${detail}).`,
+      });
+    }
+    return res.json({
+      ok: true,
+      message: 'Palavra-passe actualizada com sucesso. Pode iniciar sessão com a nova palavra-passe.',
+    });
+  } catch (err) {
+    console.error('Erro ao repor palavra-passe:', err);
+    return res.status(502).json({ error: 'Não foi possível concluir a reposição de palavra-passe.' });
   }
 });
 

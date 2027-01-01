@@ -6,6 +6,7 @@ import {
   Download,
   FileText,
   HelpCircle,
+  Pencil,
   Printer,
   QrCode,
   ShieldCheck,
@@ -88,17 +89,17 @@ const MODULE_FAQS: Array<{ module: string; q: string; a: string }> = [
   {
     module: 'Tesouraria e contabilidade',
     q: 'Porque o plano de contas começa vazio?',
-    a: 'Para não inventar contas PGC-NIRF nem PGC-PE. Importe o ficheiro oficial da sua empresa em Contabilidade → Plano de contas. Taxas de câmbio externas: Não integrado.',
+    a: 'Para não inventar contas PGC-NIRF nem PGC-PE. Importe o ficheiro oficial da sua empresa em Contabilidade → Plano de contas. API oficial de câmbios do Banco de Moçambique: Actualização futura (registo manual).',
   },
   {
     module: 'Impostos',
     q: 'A submissão para a AT e INSS é automática?',
-    a: 'Não integrado. O sistema apura os mapas rastreáveis, exporta CSV para submissão manual e permite anexar a guia e o comprovativo de pagamento.',
+    a: 'Submissão directa por API: Actualização futura (não existe API pública aberta). O sistema exporta o ficheiro mensal e-Declaração (XML/XLSX/CSV, Aviso 40/AT/DGI/2025) e mapas CSV para carregamento manual nos portais oficiais.',
   },
   {
     module: 'Assinatura e QR',
     q: 'A assinatura interna substitui assinatura digital certificada?',
-    a: 'Não. A app usa uma identificação interna e código QR para verificar os documentos. Entidade certificadora qualificada (Lei 3/2017): Não integrado.',
+    a: 'Não. A app usa uma identificação interna e código QR para verificar os documentos. Entidade certificadora qualificada (Lei 3/2017 / SCDM): Actualização futura.',
   },
 ];
 
@@ -131,6 +132,7 @@ export function ReportsView({
     'A {{empresa_nome}}, com NUIT {{empresa_nuit}}, declara para os devidos efeitos que {{destinatario_nome}}...\n\nEmitido em {{data_emissao}}.'
   );
   const [tplFooter, setTplFooter] = useState('');
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
 
   // Emissao de documento
   const [docTemplateId, setDocTemplateId] = useState('');
@@ -191,24 +193,54 @@ export function ReportsView({
     setError(null);
     setSuccess(null);
     try {
-      await apiRequest('/api/reports/templates', {
-        method: 'POST',
-        body: JSON.stringify({
-          code: tplCode,
-          name: tplName,
-          category: tplCat,
-          bodyTemplate: tplBody,
-          footerText: tplFooter || undefined,
-          isActive: true,
-        }),
-      });
+      if (editingTplId) {
+        await apiRequest(`/api/reports/templates/${editingTplId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: tplName,
+            category: tplCat,
+            bodyTemplate: tplBody,
+            footerText: tplFooter.trim() || null,
+          }),
+        });
+        setSuccess('Modelo de documento actualizado.');
+      } else {
+        await apiRequest('/api/reports/templates', {
+          method: 'POST',
+          body: JSON.stringify({
+            code: tplCode,
+            name: tplName,
+            category: tplCat,
+            bodyTemplate: tplBody,
+            footerText: tplFooter || undefined,
+            isActive: true,
+          }),
+        });
+        setSuccess('Modelo de documento gravado com sucesso.');
+      }
+      setEditingTplId(null);
       setTplCode('');
       setTplName('');
       setTplFooter('');
-      setSuccess('Modelo de documento gravado com sucesso.');
+      setTplBody('A {{empresa_nome}}, com NUIT {{empresa_nuit}}, declara para os devidos efeitos que {{destinatario_nome}}...\n\nEmitido em {{data_emissao}}.');
       await loadOverview();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao criar modelo.');
+      setError(err instanceof Error ? err.message : editingTplId ? 'Erro ao actualizar modelo.' : 'Erro ao criar modelo.');
+    }
+  }
+
+  async function handleToggleTemplateActive(tpl: ReportsOverview['templates'][number]) {
+    setError(null);
+    setSuccess(null);
+    try {
+      await apiRequest(`/api/reports/templates/${tpl.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !tpl.is_active }),
+      });
+      setSuccess(tpl.is_active ? `Modelo ${tpl.code} desactivado.` : `Modelo ${tpl.code} reactivado.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao alterar estado do modelo.');
     }
   }
 
@@ -472,148 +504,224 @@ export function ReportsView({
           )}
         </div>
       ) : activeTab === 'modelos' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-          <form onSubmit={(e) => void handleCreateTemplate(e)} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-slate-900">Novo modelo de documento</h3>
-            <p className="text-xs text-slate-600">
-              Variáveis seguras disponíveis: {overview.allowedVariables.map((v) => `{{${v}}}`).join(', ')}
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="text-xs font-medium text-slate-700">
-                Código
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            <form onSubmit={(e) => void handleCreateTemplate(e)} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {editingTplId ? `Editar modelo (${tplCode})` : 'Novo modelo de documento'}
+                </h3>
+                {editingTplId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingTplId(null);
+                      setTplCode('');
+                      setTplName('');
+                      setTplFooter('');
+                      setTplBody('A {{empresa_nome}}, com NUIT {{empresa_nuit}}, declara para os devidos efeitos que {{destinatario_nome}}...\n\nEmitido em {{data_emissao}}.');
+                    }}
+                    className="text-xs text-slate-600 hover:underline"
+                  >
+                    Cancelar edição
+                  </button>
+                )}
+              </div>
+              <p className="text-xs text-slate-600">
+                Variáveis seguras disponíveis: {overview.allowedVariables.map((v) => `{{${v}}}`).join(', ')}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="text-xs font-medium text-slate-700">
+                  Código
+                  <input
+                    required
+                    disabled={Boolean(editingTplId)}
+                    value={tplCode}
+                    onChange={(e) => setTplCode(e.target.value)}
+                    placeholder="DECL_SERVICO"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono min-h-[40px] disabled:bg-slate-50"
+                  />
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Categoria
+                  <select
+                    value={tplCat}
+                    onChange={(e) => setTplCat(e.target.value as DocumentTemplateCategory)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm min-h-[40px]"
+                  >
+                    {DOCUMENT_TEMPLATE_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {DOCUMENT_TEMPLATE_CATEGORY_LABELS[c]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="block text-xs font-medium text-slate-700">
+                Nome do modelo
                 <input
                   required
-                  value={tplCode}
-                  onChange={(e) => setTplCode(e.target.value)}
-                  placeholder="DECL_SERVICO"
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono min-h-[40px]"
+                  value={tplName}
+                  onChange={(e) => setTplName(e.target.value)}
+                  placeholder="Declaração de vínculo laboral"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]"
                 />
               </label>
-              <label className="text-xs font-medium text-slate-700">
-                Categoria
+              <label className="block text-xs font-medium text-slate-700">
+                Texto do modelo
+                <textarea
+                  required
+                  rows={5}
+                  value={tplBody}
+                  onChange={(e) => setTplBody(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                Rodapé (opcional)
+                <input
+                  value={tplFooter}
+                  onChange={(e) => setTplFooter(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]"
+                />
+              </label>
+              {canExport && (
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[42px]"
+                >
+                  {editingTplId ? 'Actualizar modelo' : 'Guardar modelo'}
+                </button>
+              )}
+            </form>
+
+            <form onSubmit={(e) => void handleIssueDocument(e)} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <h3 className="text-sm font-semibold text-slate-900">Emitir documento para arquivo privado</h3>
+              <p className="text-xs text-slate-600">{overview.digitalSignatureStatus}</p>
+              <label className="block text-xs font-medium text-slate-700">
+                Partir de modelo (opcional)
                 <select
-                  value={tplCat}
-                  onChange={(e) => setTplCat(e.target.value as DocumentTemplateCategory)}
+                  value={docTemplateId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setDocTemplateId(id);
+                    const found = overview.templates.find((t) => t.id === id);
+                    if (found) {
+                      setDocTitle(found.name);
+                      setDocCategory(found.category);
+                      setDocBody(found.body_template);
+                    }
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm min-h-[40px]"
                 >
-                  {DOCUMENT_TEMPLATE_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {DOCUMENT_TEMPLATE_CATEGORY_LABELS[c]}
+                  <option value="">Documento livre</option>
+                  {overview.templates.filter((t) => t.is_active).map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.code} — {t.name}
                     </option>
                   ))}
                 </select>
               </label>
-            </div>
-            <label className="block text-xs font-medium text-slate-700">
-              Nome do modelo
-              <input
-                required
-                value={tplName}
-                onChange={(e) => setTplName(e.target.value)}
-                placeholder="Declaração de vínculo laboral"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]"
-              />
-            </label>
-            <label className="block text-xs font-medium text-slate-700">
-              Texto do modelo
-              <textarea
-                required
-                rows={5}
-                value={tplBody}
-                onChange={(e) => setTplBody(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </label>
-            <label className="block text-xs font-medium text-slate-700">
-              Rodapé (opcional)
-              <input
-                value={tplFooter}
-                onChange={(e) => setTplFooter(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]"
-              />
-            </label>
-            {canExport && (
-              <button
-                type="submit"
-                className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[42px]"
-              >
-                Guardar modelo
-              </button>
-            )}
-          </form>
+              <label className="block text-xs font-medium text-slate-700">
+                Título do documento
+                <input
+                  required
+                  value={docTitle}
+                  onChange={(e) => setDocTitle(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                Destinatário (opcional)
+                <input
+                  value={docRecipient}
+                  onChange={(e) => setDocRecipient(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                Conteúdo
+                <textarea
+                  required
+                  rows={5}
+                  value={docBody}
+                  onChange={(e) => setDocBody(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={docSignNow}
+                  onChange={(e) => setDocSignNow(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                Assinar e selar imediatamente (código QR)
+              </label>
+              {canExport && (
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[42px]"
+                >
+                  Emitir e arquivar
+                </button>
+              )}
+            </form>
+          </div>
 
-          <form onSubmit={(e) => void handleIssueDocument(e)} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-slate-900">Emitir documento para arquivo privado</h3>
-            <p className="text-xs text-slate-600">{overview.digitalSignatureStatus}</p>
-            <label className="block text-xs font-medium text-slate-700">
-              Partir de modelo (opcional)
-              <select
-                value={docTemplateId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setDocTemplateId(id);
-                  const found = overview.templates.find((t) => t.id === id);
-                  if (found) {
-                    setDocTitle(found.name);
-                    setDocCategory(found.category);
-                    setDocBody(found.body_template);
-                  }
-                }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm min-h-[40px]"
-              >
-                <option value="">Documento livre</option>
-                {overview.templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.code} — {t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-xs font-medium text-slate-700">
-              Título do documento
-              <input
-                required
-                value={docTitle}
-                onChange={(e) => setDocTitle(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]"
-              />
-            </label>
-            <label className="block text-xs font-medium text-slate-700">
-              Destinatário (opcional)
-              <input
-                value={docRecipient}
-                onChange={(e) => setDocRecipient(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm min-h-[40px]"
-              />
-            </label>
-            <label className="block text-xs font-medium text-slate-700">
-              Conteúdo
-              <textarea
-                required
-                rows={5}
-                value={docBody}
-                onChange={(e) => setDocBody(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </label>
-            <label className="flex items-center gap-2 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={docSignNow}
-                onChange={(e) => setDocSignNow(e.target.checked)}
-                className="rounded border-slate-300"
-              />
-              Assinar e selar imediatamente (código QR)
-            </label>
-            {canExport && (
-              <button
-                type="submit"
-                className="px-4 py-2 text-sm font-semibold text-white bg-brand-700 rounded-lg hover:bg-brand-800 min-h-[42px]"
-              >
-                Emitir e arquivar
-              </button>
-            )}
-          </form>
+          {overview.templates.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
+                <h3 className="text-sm font-semibold text-slate-900">Modelos registados ({overview.templates.length})</h3>
+              </div>
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="text-left px-4 py-2.5 font-semibold">Código</th>
+                    <th className="text-left px-4 py-2.5 font-semibold">Nome</th>
+                    <th className="text-left px-4 py-2.5 font-semibold">Categoria</th>
+                    <th className="text-left px-4 py-2.5 font-semibold">Estado</th>
+                    {canExport && <th className="text-right px-4 py-2.5 font-semibold">Acções</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {overview.templates.map((tpl) => (
+                    <tr key={tpl.id} className={tpl.is_active ? '' : 'opacity-60'}>
+                      <td className="px-4 py-2.5 font-mono text-xs font-semibold">{tpl.code}</td>
+                      <td className="px-4 py-2.5 font-medium text-slate-900">{tpl.name}</td>
+                      <td className="px-4 py-2.5 text-xs text-slate-600">{DOCUMENT_TEMPLATE_CATEGORY_LABELS[tpl.category]}</td>
+                      <td className="px-4 py-2.5 text-xs">{tpl.is_active ? <span className="text-emerald-700 font-medium">Activo</span> : <span className="text-slate-500">Inactivo</span>}</td>
+                      {canExport && (
+                        <td className="px-4 py-2.5 text-right text-xs space-x-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTplId(tpl.id);
+                              setTplCode(tpl.code);
+                              setTplName(tpl.name);
+                              setTplCat(tpl.category);
+                              setTplBody(tpl.body_template);
+                              setTplFooter(tpl.footer_text ?? '');
+                            }}
+                            className="inline-flex items-center gap-1 font-medium text-brand-700 hover:underline"
+                          >
+                            <Pencil className="w-3 h-3" /> Editar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleTemplateActive(tpl)}
+                            className="font-medium text-slate-600 hover:underline"
+                          >
+                            {tpl.is_active ? 'Desactivar' : 'Activar'}
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ) : activeTab === 'arquivo' ? (
         <div className="space-y-6">
@@ -735,7 +843,7 @@ export function ReportsView({
                   {qrDoc.signed_by_name && (
                     <p>Assinado internamente por <strong>{qrDoc.signed_by_name}</strong> em {formatDateMz(qrDoc.signed_at)}</p>
                   )}
-                  <p className="text-amber-700">Certificação digital qualificada (Lei 3/2017): Não integrado.</p>
+                  <p className="text-amber-700">Certificação digital qualificada (Lei 3/2017 / SCDM): Actualização futura.</p>
                 </div>
                 {qrSvg && (
                   <img

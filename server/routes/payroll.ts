@@ -126,6 +126,68 @@ router.post('/payroll/items', requireTenant, requirePermission('salarios', 'can_
   }
 });
 
+router.patch('/payroll/items/:id', requireTenant, requirePermission('salarios', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = payrollItemSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Rubrica inválida.' });
+  }
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(`SELECT * FROM payroll_items WHERE id = $1`, [id]);
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      const r = await client.query(
+        `UPDATE payroll_items
+         SET code = COALESCE($2, code),
+             name = COALESCE($3, name),
+             item_type = COALESCE($4, item_type),
+             kind = COALESCE($5, kind),
+             subject_to_irps = COALESCE($6, subject_to_irps),
+             subject_to_inss = COALESCE($7, subject_to_inss),
+             is_regular = COALESCE($8, is_regular),
+             is_active = COALESCE($9, is_active)
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          d.code ? d.code.toUpperCase() : null,
+          d.name ?? null,
+          d.item_type ?? null,
+          d.kind ?? null,
+          d.subject_to_irps ?? null,
+          d.subject_to_inss ?? null,
+          d.is_regular ?? null,
+          d.is_active ?? null,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'payroll_item.update',
+        entityType: 'payroll_items',
+        entityId: id,
+        before,
+        after: r.rows[0],
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Rubrica não encontrada.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') {
+      return res.status(409).json({ error: 'Já existe uma rubrica com este código.' });
+    }
+    return res.status(500).json({ error: 'Erro ao actualizar rubrica salarial.' });
+  }
+});
+
 router.post('/payroll/items/seed-defaults', requireTenant, requirePermission('salarios', 'can_create'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
   const defaults = [

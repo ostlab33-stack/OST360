@@ -181,6 +181,15 @@ export const authSignUpSchema = z.object({
   }),
 });
 
+export const authForgotPasswordSchema = z.object({
+  email: z.string().trim().email('Informe um e-mail válido.').max(160),
+});
+
+export const authResetPasswordSchema = z.object({
+  token: z.string().trim().min(12, 'Código ou token de recuperação inválido.').max(512),
+  newPassword: z.string().min(8, 'A nova palavra-passe deve ter pelo menos 8 caracteres.').max(128),
+});
+
 export const mfaVerifySchema = z.object({
   code: z.string().trim().regex(/^\d{6}$/, 'Informe o código de 6 dígitos.'),
 });

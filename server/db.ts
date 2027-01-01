@@ -110,7 +110,10 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
               'disciplinary_cases', 'terminations', 'job_openings', 'job_applications',
               'performance_goals', 'performance_reviews', 'training_records', 'hr_tasks',
               'employee_data_update_requests',
-              'pos_registers', 'pos_shifts', 'pos_cash_movements'
+              'pos_registers', 'pos_shifts', 'pos_cash_movements',
+              'document_series', 'purchase_orders', 'purchase_order_lines',
+              'stock_lots', 'stock_inventories', 'stock_inventory_lines', 'treasury_cheques',
+              'biometric_devices', 'biometric_punches_raw'
             )
             AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity)
         `);

@@ -3,6 +3,7 @@ import multer from 'multer';
 import type { PoolClient } from 'pg';
 import {
   SALES_DOC_LABELS,
+  SALES_DOC_PREFIX,
   catalogItemSchema,
   createPurchaseDocSchema,
   createSalesDocSchema,
@@ -15,6 +16,7 @@ import {
   warehouseSchema,
   type SalesDocType,
 } from '../../shared/commercialSchemas.ts';
+import { calculateCogsTotal, formatSeriesDocNumber } from '../../shared/erpCoreEngine.ts';
 import {
   calculateAgingBucket,
   calculateDocumentTotals,
@@ -61,8 +63,36 @@ export async function nextDocumentNumber(
   client: PoolClient,
   companyId: string,
   docType: SalesDocType,
-  fiscalYear: number
+  fiscalYear: number,
+  seriesId?: string | null
 ): Promise<string> {
+  // Usar série configurável (document_series) quando especificada ou activa por omissão
+  const seriesRes = seriesId
+    ? await client.query(
+        `UPDATE document_series
+         SET last_number = last_number + 1
+         WHERE id = $1 AND company_id = $2 AND is_active = true
+         RETURNING series_code, fiscal_year, last_number`,
+        [seriesId, companyId]
+      )
+    : await client.query(
+        `UPDATE document_series
+         SET last_number = last_number + 1
+         WHERE id = (
+           SELECT id FROM document_series
+           WHERE company_id = $1 AND doc_type = $2 AND fiscal_year = $3 AND is_active = true AND is_default = true
+           ORDER BY created_at ASC LIMIT 1
+         )
+         RETURNING series_code, fiscal_year, last_number`,
+        [companyId, docType, fiscalYear]
+      );
+
+  if (seriesRes.rowCount) {
+    const s = seriesRes.rows[0];
+    const prefix = SALES_DOC_PREFIX[docType] ?? 'DOC';
+    return formatSeriesDocNumber(prefix, s.series_code, Number(s.fiscal_year), Number(s.last_number));
+  }
+
   await client.query(
     `INSERT INTO document_sequences (company_id, doc_type, fiscal_year, last_number)
      VALUES ($1, $2, $3, 0)
@@ -94,7 +124,7 @@ export async function applyStockDelta(
     itemId: string;
     qtyDelta: number;
     incomingUnitCost?: number;
-    movementType: 'entrada' | 'saida' | 'transferencia' | 'contagem' | 'venda' | 'compra';
+    movementType: 'entrada' | 'saida' | 'transferencia' | 'contagem' | 'venda' | 'compra' | 'devolucao' | 'ajuste_inventario';
     reference?: string | null;
     sourceEntity?: string | null;
     sourceId?: string | null;
@@ -202,6 +232,64 @@ router.post('/sales/customers', requireTenant, requirePermission('vendas', 'can_
   }
 });
 
+router.patch('/sales/customers/:id', requireTenant, requirePermission('vendas', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = customerSchema.partial().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(`SELECT * FROM customers WHERE id = $1`, [id]);
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      const r = await client.query(
+        `UPDATE customers
+         SET code = COALESCE($2, code),
+             name = COALESCE($3, name),
+             nuit = CASE WHEN $4::boolean THEN $5 ELSE nuit END,
+             email = CASE WHEN $6::boolean THEN $7 ELSE email END,
+             phone = CASE WHEN $8::boolean THEN $9 ELSE phone END,
+             address = CASE WHEN $10::boolean THEN $11 ELSE address END,
+             province = CASE WHEN $12::boolean THEN $13 ELSE province END,
+             payment_terms_days = COALESCE($14, payment_terms_days),
+             is_active = COALESCE($15, is_active)
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          d.code ? d.code.toUpperCase() : null,
+          d.name ?? null,
+          d.nuit !== undefined,
+          d.nuit || null,
+          d.email !== undefined,
+          d.email || null,
+          d.phone !== undefined,
+          d.phone ?? null,
+          d.address !== undefined,
+          d.address ?? null,
+          d.province !== undefined,
+          d.province ?? null,
+          d.payment_terms_days ?? null,
+          d.is_active ?? null,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'customer.update', entityType: 'customers', entityId: id, before, after: r.rows[0],
+        ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Cliente não encontrado.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de cliente já existe.' });
+    return res.status(500).json({ error: 'Erro ao actualizar cliente.' });
+  }
+});
+
 router.get('/catalog/items', requireTenant, async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
   if (!t.permissions.vendas.can_view && !t.permissions.compras.can_view) {
@@ -244,6 +332,75 @@ router.post('/catalog/items', requireTenant, async (req: AuthenticatedRequest, r
   } catch (err: unknown) {
     if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de produto ou código de barras já existe.' });
     return res.status(500).json({ error: 'Erro ao criar artigo.' });
+  }
+});
+
+router.patch('/catalog/items/:id', requireTenant, async (req: AuthenticatedRequest, res) => {
+  const t = req.tenant!;
+  if (!t.permissions.vendas.can_edit && !t.permissions.compras.can_edit) {
+    return res.status(403).json({ error: 'Sem permissão para editar artigos.' });
+  }
+  const id = req.params.id;
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = catalogItemSchema.partial().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(`SELECT * FROM catalog_items WHERE id = $1`, [id]);
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      const nextKind = d.item_kind ?? before.item_kind;
+      const nextTrackStock = nextKind === 'servico' ? false : (d.track_stock ?? Boolean(before.track_stock));
+      const r = await client.query(
+        `UPDATE catalog_items
+         SET code = COALESCE($2, code),
+             barcode = CASE WHEN $3::boolean THEN $4 ELSE barcode END,
+             category = CASE WHEN $5::boolean THEN $6 ELSE category END,
+             name = COALESCE($7, name),
+             item_kind = $8,
+             unit = COALESCE($9, unit),
+             unit_price = COALESCE($10, unit_price),
+             cost_price = COALESCE($11, cost_price),
+             tax_code = COALESCE($12, tax_code),
+             exemption_reason = CASE WHEN $13::boolean THEN $14 ELSE exemption_reason END,
+             track_stock = $15,
+             min_stock = COALESCE($16, min_stock),
+             is_active = COALESCE($17, is_active)
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          d.code ? d.code.toUpperCase() : null,
+          d.barcode !== undefined,
+          d.barcode || null,
+          d.category !== undefined,
+          d.category || null,
+          d.name ?? null,
+          nextKind,
+          d.unit ?? null,
+          d.unit_price ?? null,
+          d.cost_price ?? null,
+          d.tax_code ?? null,
+          d.exemption_reason !== undefined,
+          d.exemption_reason ?? null,
+          nextTrackStock,
+          d.min_stock ?? null,
+          d.is_active ?? null,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'catalog_item.update', entityType: 'catalog_items', entityId: id, before, after: r.rows[0],
+        ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Artigo não encontrado.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de produto ou código de barras já existe.' });
+    return res.status(500).json({ error: 'Erro ao actualizar artigo.' });
   }
 });
 
@@ -292,17 +449,21 @@ router.post('/sales/documents', requireTenant, requirePermission('vendas', 'can_
       regime
     );
 
+    const currencyCode = d.currency.toUpperCase();
+    const fxRate = currencyCode === 'MZN' ? 1 : Number(d.fx_rate ?? 1);
+    const grandTotalMzn = Math.round(calc.grandTotal * fxRate * 100) / 100;
+
     const docRes = await client.query(
       `INSERT INTO sales_documents (
-        company_id, doc_type, fiscal_year, customer_id, establishment_id, warehouse_id,
+        company_id, doc_type, fiscal_year, series_id, customer_id, establishment_id, warehouse_id,
         related_doc_id, company_tax_regime, status, payment_status, issue_date, due_date,
-        currency, subtotal, tax_total, grand_total, amount_paid, notes, explanation_json, created_by_membership_id
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'draft','unpaid',$9,$10,$11,$12,$13,$14,0,$15,$16::jsonb,$17)
+        currency, fx_rate, subtotal, tax_total, grand_total, grand_total_mzn, amount_paid, notes, explanation_json, created_by_membership_id
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'draft','unpaid',$10,$11,$12,$13,$14,$15,$16,$17,0,$18,$19::jsonb,$20)
       RETURNING *`,
       [
-        t.companyId, d.doc_type, fiscalYear, d.customer_id, d.establishment_id || null, warehouseId,
+        t.companyId, d.doc_type, fiscalYear, d.series_id || null, d.customer_id, d.establishment_id || null, warehouseId,
         d.related_doc_id || null, regime, d.issue_date, d.due_date || d.issue_date,
-        d.currency.toUpperCase(), calc.subtotal, calc.taxTotal, calc.grandTotal,
+        currencyCode, fxRate, calc.subtotal, calc.taxTotal, calc.grandTotal, grandTotalMzn,
         d.notes ?? null, JSON.stringify(calc.explanation), t.membershipId,
       ]
     );
@@ -373,8 +534,16 @@ router.post('/sales/documents/:id/issue', requireTenant, requirePermission('vend
     if (!doc) return { status: 404, error: 'Documento não encontrado.' };
     if (doc.status !== 'draft') return { status: 400, error: 'Este documento já foi emitido.' };
 
-    const docNumber = await nextDocumentNumber(client, t.companyId, doc.doc_type as SalesDocType, Number(doc.fiscal_year));
+    const docNumber = await nextDocumentNumber(
+      client,
+      t.companyId,
+      doc.doc_type as SalesDocType,
+      Number(doc.fiscal_year),
+      doc.series_id
+    );
     const isInstantPaid = ['factura_recibo', 'talao_venda', 'recibo'].includes(doc.doc_type);
+    const fxRate = Number(doc.fx_rate ?? 1) > 0 ? Number(doc.fx_rate) : 1;
+    const toMzn = (v: unknown) => Math.round(Number(v ?? 0) * fxRate * 100) / 100;
 
     const upd = await client.query(
       `UPDATE sales_documents
@@ -398,7 +567,7 @@ router.post('/sales/documents/:id/issue', requireTenant, requirePermission('vend
         membershipId: t.membershipId,
         movementType: 'entrada',
         movementDate: String(doc.issue_date).slice(0, 10),
-        amount: Number(doc.grand_total),
+        amount: toMzn(doc.grand_total),
         method: 'numerario',
         description: `Recebimento ${SALES_DOC_LABELS[doc.doc_type as SalesDocType]} ${docNumber}`,
         reference: docNumber,
@@ -407,21 +576,21 @@ router.post('/sales/documents/:id/issue', requireTenant, requirePermission('vend
       });
     }
 
-    // Lancamento contabilistico automatico (apenas se PGC estiver mapeado)
+    // Lancamento contabilistico automatico em MZN (apenas se PGC estiver mapeado)
     if (['factura', 'factura_recibo', 'talao_venda', 'nota_debito'].includes(doc.doc_type) && Number(doc.grand_total) > 0) {
       await postAutoJournalEntry(client, {
         companyId: t.companyId,
         membershipId: t.membershipId,
         journalCode: 'VENDAS',
         entryDate: String(doc.issue_date).slice(0, 10),
-        description: `${SALES_DOC_LABELS[doc.doc_type as SalesDocType]} ${docNumber}`,
+        description: `${SALES_DOC_LABELS[doc.doc_type as SalesDocType]} ${docNumber}${doc.currency !== 'MZN' ? ` (${doc.currency} x${fxRate})` : ''}`,
         reference: docNumber,
         sourceEntity: 'sales_documents',
         sourceId: id,
         lines: [
-          { mappingKey: isInstantPaid ? 'caixa_bancos' : 'clientes', debit: Number(doc.grand_total) },
-          { mappingKey: 'vendas_mercadorias', credit: Number(doc.subtotal) },
-          { mappingKey: 'iva_liquidado', credit: Number(doc.tax_total) },
+          { mappingKey: isInstantPaid ? 'caixa_bancos' : 'clientes', debit: toMzn(doc.grand_total) },
+          { mappingKey: 'vendas_mercadorias', credit: toMzn(doc.subtotal) },
+          { mappingKey: 'iva_liquidado', credit: toMzn(doc.tax_total) },
         ],
       });
     } else if (doc.doc_type === 'nota_credito' && Number(doc.grand_total) > 0) {
@@ -430,43 +599,74 @@ router.post('/sales/documents/:id/issue', requireTenant, requirePermission('vend
         membershipId: t.membershipId,
         journalCode: 'VENDAS',
         entryDate: String(doc.issue_date).slice(0, 10),
-        description: `Nota de crédito ${docNumber}`,
+        description: `Nota de crédito ${docNumber}${doc.currency !== 'MZN' ? ` (${doc.currency} x${fxRate})` : ''}`,
         reference: docNumber,
         sourceEntity: 'sales_documents',
         sourceId: id,
         lines: [
-          { mappingKey: 'vendas_mercadorias', debit: Number(doc.subtotal) },
-          { mappingKey: 'iva_liquidado', debit: Number(doc.tax_total) },
-          { mappingKey: 'clientes', credit: Number(doc.grand_total) },
+          { mappingKey: 'vendas_mercadorias', debit: toMzn(doc.subtotal) },
+          { mappingKey: 'iva_liquidado', debit: toMzn(doc.tax_total) },
+          { mappingKey: 'clientes', credit: toMzn(doc.grand_total) },
         ],
       });
     }
 
-    // Actualizacao automatica de stock (M10)
+    // Actualizacao automatica de stock (M10) e apuramento CMV
     const warehouseId = doc.warehouse_id || (await getDefaultWarehouseId(client));
     if (warehouseId && ['factura', 'factura_recibo', 'talao_venda', 'guia_remessa', 'nota_credito'].includes(doc.doc_type)) {
       const linesRes = await client.query(
-        `SELECT l.item_id, l.quantity, i.track_stock, i.cost_price
+        `SELECT l.item_id, l.quantity, i.track_stock,
+                COALESCE(NULLIF(b.avg_unit_cost, 0), i.cost_price, 0)::numeric AS unit_cost
          FROM sales_document_lines l
          JOIN catalog_items i ON i.id = l.item_id
+         LEFT JOIN stock_balances b ON b.item_id = l.item_id AND b.warehouse_id = $2
          WHERE l.document_id = $1 AND i.track_stock = true`,
-        [id]
+        [id, warehouseId]
       );
+      const isCredit = doc.doc_type === 'nota_credito';
+      const cogsItems: Array<{ quantity: number; avgUnitCost: number }> = [];
       for (const l of linesRes.rows) {
-        const isCredit = doc.doc_type === 'nota_credito';
+        const qty = Number(l.quantity);
+        const unitCost = Number(l.unit_cost);
+        cogsItems.push({ quantity: qty, avgUnitCost: unitCost });
         await applyStockDelta(client, {
           companyId: t.companyId,
           warehouseId,
           itemId: l.item_id,
-          qtyDelta: isCredit ? Number(l.quantity) : -Number(l.quantity),
-          incomingUnitCost: isCredit ? Number(l.cost_price) : undefined,
-          movementType: isCredit ? 'entrada' : 'venda',
+          qtyDelta: isCredit ? qty : -qty,
+          incomingUnitCost: isCredit ? unitCost : undefined,
+          movementType: isCredit ? 'devolucao' : 'venda',
           reference: docNumber,
           sourceEntity: 'sales_documents',
           sourceId: id,
           notes: isCredit ? 'Devolução por nota de crédito' : 'Saída automática por venda',
           actorMembershipId: t.membershipId,
         });
+      }
+
+      if (['factura', 'factura_recibo', 'talao_venda', 'nota_credito'].includes(doc.doc_type)) {
+        const cogsTotal = calculateCogsTotal(cogsItems);
+        if (cogsTotal > 0) {
+          await postAutoJournalEntry(client, {
+            companyId: t.companyId,
+            membershipId: t.membershipId,
+            journalCode: 'STOCK',
+            entryDate: String(doc.issue_date).slice(0, 10),
+            description: isCredit ? `Reversão CMV ${docNumber}` : `CMV venda ${docNumber}`,
+            reference: docNumber,
+            sourceEntity: 'sales_documents_cogs',
+            sourceId: id,
+            lines: isCredit
+              ? [
+                  { mappingKey: 'mercadorias_stock', debit: cogsTotal },
+                  { mappingKey: 'cmv_gasto', credit: cogsTotal },
+                ]
+              : [
+                  { mappingKey: 'cmv_gasto', debit: cogsTotal },
+                  { mappingKey: 'mercadorias_stock', credit: cogsTotal },
+                ],
+          });
+        }
       }
     }
 
@@ -666,6 +866,49 @@ router.post('/sales/recurring', requireTenant, requirePermission('vendas', 'can_
   return res.status(201).json(created);
 });
 
+router.patch('/sales/recurring/:id', requireTenant, requirePermission('vendas', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = recurringInvoiceSchema.partial().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  const t = req.tenant!;
+  const d = parsed.data;
+  const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    const beforeRes = await client.query(`SELECT * FROM recurring_invoices WHERE id = $1`, [id]);
+    if (!beforeRes.rowCount) return null;
+    const before = beforeRes.rows[0];
+    const r = await client.query(
+      `UPDATE recurring_invoices
+       SET customer_id = COALESCE($2, customer_id),
+           frequency = COALESCE($3, frequency),
+           next_run_date = COALESCE($4, next_run_date),
+           description = COALESCE($5, description),
+           lines_json = CASE WHEN $6::boolean THEN $7::jsonb ELSE lines_json END,
+           is_active = COALESCE($8, is_active)
+       WHERE id = $1
+       RETURNING *`,
+      [
+        id,
+        d.customer_id ?? null,
+        d.frequency ?? null,
+        d.next_run_date ?? null,
+        d.description ?? null,
+        d.lines !== undefined,
+        d.lines !== undefined ? JSON.stringify(d.lines) : null,
+        d.is_active ?? null,
+      ]
+    );
+    await writeAuditLog(client, {
+      companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+      action: 'sales_recurring.update', entityType: 'recurring_invoices', entityId: id, before, after: r.rows[0],
+      ipPrefix: req.ipPrefix, requestId: req.requestId,
+    });
+    return r.rows[0];
+  });
+  if (!out) return res.status(404).json({ error: 'Plano recorrente não encontrado.' });
+  return res.json(out);
+});
+
 router.post('/sales/recurring/run-due', requireTenant, requirePermission('vendas', 'can_create'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
   const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Maputo' });
@@ -801,6 +1044,65 @@ router.post('/purchases/suppliers', requireTenant, requirePermission('compras', 
   } catch (err: unknown) {
     if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de fornecedor já existe.' });
     return res.status(500).json({ error: 'Erro ao criar fornecedor.' });
+  }
+});
+
+router.patch('/purchases/suppliers/:id', requireTenant, requirePermission('compras', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = supplierSchema.partial().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(`SELECT * FROM suppliers WHERE id = $1`, [id]);
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      const r = await client.query(
+        `UPDATE suppliers
+         SET code = COALESCE($2, code),
+             name = COALESCE($3, name),
+             nuit = CASE WHEN $4::boolean THEN $5 ELSE nuit END,
+             email = CASE WHEN $6::boolean THEN $7 ELSE email END,
+             phone = CASE WHEN $8::boolean THEN $9 ELSE phone END,
+             address = CASE WHEN $10::boolean THEN $11 ELSE address END,
+             is_vat_registered = COALESCE($12, is_vat_registered),
+             is_unregistered_individual = COALESCE($13, is_unregistered_individual),
+             default_wht_rate = COALESCE($14, default_wht_rate),
+             is_active = COALESCE($15, is_active)
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          d.code ? d.code.toUpperCase() : null,
+          d.name ?? null,
+          d.nuit !== undefined,
+          d.nuit || null,
+          d.email !== undefined,
+          d.email || null,
+          d.phone !== undefined,
+          d.phone ?? null,
+          d.address !== undefined,
+          d.address ?? null,
+          d.is_vat_registered ?? null,
+          d.is_unregistered_individual ?? null,
+          d.default_wht_rate ?? null,
+          d.is_active ?? null,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'supplier.update', entityType: 'suppliers', entityId: id, before, after: r.rows[0],
+        ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Fornecedor não encontrado.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de fornecedor já existe.' });
+    return res.status(500).json({ error: 'Erro ao actualizar fornecedor.' });
   }
 });
 
@@ -1170,6 +1472,60 @@ router.post('/stock/warehouses', requireTenant, requirePermission('compras', 'ca
   } catch (err: unknown) {
     if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de armazém já existe.' });
     return res.status(500).json({ error: 'Erro ao criar armazém.' });
+  }
+});
+
+router.patch('/stock/warehouses/:id', requireTenant, requirePermission('compras', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = warehouseSchema.partial().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const beforeRes = await client.query(`SELECT * FROM warehouses WHERE id = $1 FOR UPDATE`, [id]);
+      if (!beforeRes.rowCount) return null;
+      const before = beforeRes.rows[0];
+      if (d.is_default === true) {
+        await client.query(`UPDATE warehouses SET is_default = false WHERE id <> $1`, [id]);
+      }
+      const r = await client.query(
+        `UPDATE warehouses
+         SET code = COALESCE($2, code),
+             name = COALESCE($3, name),
+             establishment_id = CASE WHEN $4 THEN $5 ELSE establishment_id END,
+             is_default = COALESCE($6, is_default)
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          d.code ? d.code.toUpperCase() : null,
+          d.name ?? null,
+          d.establishment_id !== undefined,
+          d.establishment_id || null,
+          d.is_default ?? null,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'warehouse.update',
+        entityType: 'warehouses',
+        entityId: id,
+        before,
+        after: r.rows[0],
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Armazém não encontrado.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de armazém já existe.' });
+    return res.status(500).json({ error: 'Erro ao actualizar armazém.' });
   }
 });
 

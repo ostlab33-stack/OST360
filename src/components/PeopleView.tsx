@@ -38,6 +38,8 @@ import type { CalculationExplanation, SessionContext } from '../../shared/types.
 import { formatDateMz, formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import { apiRequest, downloadProtectedFile } from '../lib/api.ts';
 import { HrLifecycleView } from './HrLifecycleView.tsx';
+import { ZktecoOptionalPanel } from './ZktecoOptionalPanel.tsx';
+import { calculateWorkedAndNightHours, isNonWorkingAttendanceStatus } from '../../shared/attendanceHelpers.ts';
 import { CalculationModal, EmptyState, LoadingRows, SectionHeader, StateBanner } from './ui.tsx';
 
 export type PeopleTab =
@@ -164,17 +166,6 @@ interface ContractImportPreview {
   errors: Array<{ rowNumber: number; message: string }>;
   contractCount: number;
   documentCount: number;
-}
-
-interface AttendanceImportRow {
-  rowNumber: number;
-  employee_code: string;
-  work_date: string;
-  status: AttendanceStatus;
-  check_in?: string;
-  check_out?: string;
-  worked_hours?: number;
-  notes?: string;
 }
 
 const CONTRACT_FILTERS_EMPTY = {
@@ -482,9 +473,8 @@ function EmployeeFormFields({
       <section className="space-y-3">
         <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">Remuneração / Pagamento</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <FormField label={editing ? 'Salário base de admissão (MT)' : 'Salário base inicial (MT)'} error={errors.base_salary}>
-            <input required={!editing} disabled={editing} type="number" min="0" step="0.01" value={form.base_salary} onChange={(e) => set('base_salary', e.target.value)} className={`${inputClass} font-mono disabled:bg-slate-100 disabled:text-slate-500`} />
-            {editing && <p className="mt-1 text-[11px] text-slate-500">Alterações salariais são registadas em Pessoas → Assiduidade.</p>}
+          <FormField label="Salário base (MT)" error={errors.base_salary}>
+            <input required={!editing} type="number" min="0" step="0.01" value={form.base_salary} onChange={(e) => set('base_salary', e.target.value)} className={`${inputClass} font-mono`} />
           </FormField>
           <FormField label="Método de pagamento">
             <select value={form.payment_method} onChange={(e) => set('payment_method', e.target.value as PaymentMethod)} className={inputClass}>
@@ -666,51 +656,46 @@ export function PeopleView({
   });
   const [amendContractId, setAmendContractId] = useState<string | null>(null);
   const [amendForm, setAmendForm] = useState({
-    amendment_type: 'renovacao' as 'renovacao' | 'adenda' | 'alteracao_cargo',
+    amendment_type: 'renovacao' as 'renovacao' | 'adenda' | 'ajuste_salarial' | 'alteracao_cargo',
     effective_date: maputoToday(),
     new_end_date: '',
+    new_base_salary: '',
     summary: '',
   });
 
   // M3
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
   const [attendanceClosed, setAttendanceClosed] = useState<{ closed_at: string; total_records: number; total_absences: number } | null>(null);
-  const [attendanceRows, setAttendanceRows] = useState<Array<{ id: string; employee_name: string; work_date: string; status: AttendanceStatus; check_in: string | null; check_out: string | null; worked_hours: string; correction_reason: string | null }>>([]);
-  const [overtimeRows, setOvertimeRows] = useState<Array<{ id: string; employee_name: string; work_date: string; hours: string; category: string; status: string; limit_warning: string | null }>>([]);
-  const [attendancePayrollEntries, setAttendancePayrollEntries] = useState<Array<{
+  const [attendanceRows, setAttendanceRows] = useState<Array<{
     id: string;
     employee_id: string;
     employee_name: string;
-    employee_code: string;
     work_date: string;
-    entry_type: 'base_salary' | 'rubric';
-    payroll_item_id: string | null;
-    item_name: string | null;
-    kind: 'earning' | 'deduction' | null;
-    amount: string;
+    shift_id: string | null;
+    status: AttendanceStatus;
+    check_in: string | null;
+    check_out: string | null;
+    worked_hours: string;
+    night_hours: string;
+    late_minutes: number;
+    source: string;
     notes: string | null;
+    correction_reason: string | null;
   }>>([]);
-  const [attendancePayrollItems, setAttendancePayrollItems] = useState<Array<{ id: string; name: string; kind: 'earning' | 'deduction' }>>([]);
-  const [salaryEntryForm, setSalaryEntryForm] = useState({
-    employee_id: '',
-    work_date: new Date().toISOString().slice(0, 10),
-    entry_type: 'rubric' as 'base_salary' | 'rubric',
-    payroll_item_id: '',
-    amount: '',
-    notes: '',
-  });
-  useEffect(() => {
-    setSalaryEntryForm((previous) => ({ ...previous, work_date: `${month}-01` }));
-  }, [month]);
+  const [overtimeRows, setOvertimeRows] = useState<Array<{ id: string; employee_name: string; work_date: string; hours: string; category: string; status: string; limit_warning: string | null }>>([]);
   const [shifts, setShifts] = useState<Array<{ id: string; code: string; name: string; start_time: string; end_time: string; is_night_shift: boolean }>>([]);
   const [shiftForm, setShiftForm] = useState({ code: '', name: '', start_time: '08:00', end_time: '17:00', is_night_shift: false });
   const [attForm, setAttForm] = useState({
     employee_id: '',
     work_date: new Date().toISOString().slice(0, 10),
+    shift_id: '',
     status: 'presente' as AttendanceStatus,
     check_in: '08:00',
     check_out: '17:00',
     worked_hours: '8',
+    night_hours: '0',
+    late_minutes: '0',
+    notes: '',
     correction_reason: '',
   });
   const [otForm, setOtForm] = useState({
@@ -721,10 +706,25 @@ export function PeopleView({
     reason: '',
   });
   const [attPreview, setAttPreview] = useState<{
-    validRows: AttendanceImportRow[];
+    source: 'excel_import' | 'zkteco_file';
+    validRows: Array<{
+      rowNumber: number;
+      employee_id: string;
+      employee_code: string;
+      employee_name: string;
+      work_date: string;
+      status: AttendanceStatus;
+      check_in: string | null;
+      check_out: string | null;
+      worked_hours: number;
+      night_hours: number;
+      late_minutes: number;
+      notes: string | null;
+      will_update: boolean;
+    }>;
     errors: Array<{ rowNumber: number; message: string }>;
   } | null>(null);
-  const [attImportLoading, setAttImportLoading] = useState(false);
+  const [attCommitting, setAttCommitting] = useState(false);
 
   // M4
   const [leaveRequests, setLeaveRequests] = useState<Array<{
@@ -832,16 +832,12 @@ export function PeopleView({
             closed: typeof attendanceClosed;
             records: typeof attendanceRows;
             overtimeRequests: typeof overtimeRows;
-            payrollEntries: typeof attendancePayrollEntries;
-            payrollItems: typeof attendancePayrollItems;
           }>(`/api/hr/attendance?month=${month}`),
           apiRequest<typeof shifts>('/api/hr/shifts'),
         ]);
         setAttendanceClosed(att.closed);
         setAttendanceRows(att.records);
         setOvertimeRows(att.overtimeRequests);
-        setAttendancePayrollEntries(att.payrollEntries);
-        setAttendancePayrollItems(att.payrollItems);
         setShifts(sh);
       } else if (tab === 'ferias') {
         const data = await apiRequest<{
@@ -859,25 +855,6 @@ export function PeopleView({
       setLoading(false);
     }
   }, [loadContracts, loadEmployees, loadLookups, month]);
-
-  async function commitAttendanceImport() {
-    if (!attPreview || !attPreview.validRows.length || attPreview.errors.length || attImportLoading) return;
-    setAttImportLoading(true);
-    setMessage(null);
-    try {
-      const result = await apiRequest<{ imported: number }>('/api/hr/attendance/import-commit', {
-        method: 'POST',
-        body: JSON.stringify({ rows: attPreview.validRows }),
-      });
-      setAttPreview(null);
-      await loadTab('assiduidade');
-      setMessage({ tone: 'success', text: `${result.imported} marcação(ões) de assiduidade importada(s).` });
-    } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao importar marcações.' });
-    } finally {
-      setAttImportLoading(false);
-    }
-  }
 
   async function previewEmployeeImport(file: File) {
     setEmployeeImportLoading(true);
@@ -2272,7 +2249,7 @@ export function PeopleView({
                                   title={contract.status === 'active' && contract.contract_type === 'prazo_certo' ? 'Renovar contrato' : 'Renovação indisponível'}
                                   aria-label="Renovar contrato"
                                   disabled={!perms?.can_edit || contract.status !== 'active' || contract.contract_type !== 'prazo_certo'}
-                                  onClick={() => { setAmendContractId(contract.id); setAmendForm({ ...amendForm, amendment_type: 'renovacao', effective_date: maputoToday(), new_end_date: '', summary: '' }); }}
+                                  onClick={() => { setAmendContractId(contract.id); setAmendForm({ ...amendForm, amendment_type: 'renovacao', effective_date: maputoToday(), new_end_date: '', new_base_salary: '', summary: '' }); }}
                                   className="rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-30"
                                 ><RefreshCw className="h-4 w-4" /></button>
                                 <button type="button" title="Editar contrato" aria-label="Editar contrato" disabled={!perms?.can_edit || !managedType || contract.status !== 'active'} onClick={() => openContractForm(contract)} className="rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-30"><Pencil className="h-4 w-4" /></button>
@@ -2356,7 +2333,7 @@ export function PeopleView({
                   try {
                     await apiRequest(`/api/hr/contracts/${amendContractId}/amendments`, {
                       method: 'POST',
-                      body: JSON.stringify({ ...amendForm, new_end_date: amendForm.new_end_date || null }),
+                      body: JSON.stringify({ ...amendForm, new_end_date: amendForm.new_end_date || null, new_base_salary: amendForm.new_base_salary ? Number(amendForm.new_base_salary) : null }),
                     });
                     setAmendContractId(null);
                     setMessage({ tone: 'success', text: 'Alteração do contrato registada.' });
@@ -2367,10 +2344,11 @@ export function PeopleView({
                 }} className="grid grid-cols-1 gap-3 rounded-xl border border-brand-200 bg-white p-5 md:grid-cols-4">
                   <h3 className="text-sm font-semibold md:col-span-4">Renovar ou alterar contrato</h3>
                   <select value={amendForm.amendment_type} onChange={(event) => setAmendForm({ ...amendForm, amendment_type: event.target.value as typeof amendForm.amendment_type })} className="rounded border border-slate-300 px-3 py-2 text-sm">
-                    <option value="renovacao">Renovação</option><option value="adenda">Adenda</option><option value="alteracao_cargo">Alteração de cargo</option>
+                    <option value="renovacao">Renovação</option><option value="adenda">Adenda</option><option value="ajuste_salarial">Ajuste salarial</option>
                   </select>
                   <label className="text-xs font-medium text-slate-700">Data efectiva<input required type="date" value={amendForm.effective_date} onChange={(event) => setAmendForm({ ...amendForm, effective_date: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
                   <label className="text-xs font-medium text-slate-700">Nova data de fim<input type="date" value={amendForm.new_end_date} onChange={(event) => setAmendForm({ ...amendForm, new_end_date: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
+                  <label className="text-xs font-medium text-slate-700">Novo salário (opcional)<input type="number" min="0" step="0.01" value={amendForm.new_base_salary} onChange={(event) => setAmendForm({ ...amendForm, new_base_salary: event.target.value })} className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm" /></label>
                   <input required placeholder="Descreva a alteração" value={amendForm.summary} onChange={(event) => setAmendForm({ ...amendForm, summary: event.target.value })} className="rounded border border-slate-300 px-3 py-2 text-sm md:col-span-3" />
                   <div className="flex gap-2"><button type="submit" className="rounded bg-brand-700 px-4 py-2 text-sm font-semibold text-white">Guardar</button><button type="button" onClick={() => setAmendContractId(null)} className="rounded border border-slate-300 px-4 py-2 text-sm">Cancelar</button></div>
                 </form>
@@ -2450,8 +2428,8 @@ export function PeopleView({
                         <label className="text-xs font-semibold text-slate-700">Local de trabalho
                           <input value={contractForm.work_location} onChange={(event) => setContractForm({ ...contractForm, work_location: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
                         </label>
-                        <label className="text-xs font-semibold text-slate-700">{contractEditingId ? 'Salário base (alterar via Assiduidade)' : 'Salário base inicial (MT) *'}
-                          <input required={!contractEditingId} disabled={Boolean(contractEditingId)} type="number" min="0" step="0.01" value={contractForm.base_salary} onChange={(event) => setContractForm({ ...contractForm, base_salary: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal disabled:bg-slate-100 disabled:text-slate-500" />
+                        <label className="text-xs font-semibold text-slate-700">Salário base (MT) *
+                          <input required type="number" min="0" step="0.01" value={contractForm.base_salary} onChange={(event) => setContractForm({ ...contractForm, base_salary: event.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
                         </label>
                         <label className="text-xs font-semibold text-slate-700">Periodicidade *
                           <select value={contractForm.salary_periodicity} onChange={(event) => setContractForm({ ...contractForm, salary_periodicity: event.target.value as typeof contractForm.salary_periodicity })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"><option value="mensal">Mensal</option><option value="quinzenal">Quinzenal</option><option value="semanal">Semanal</option></select>
@@ -2553,7 +2531,7 @@ export function PeopleView({
             <div className="space-y-6">
               <SectionHeader
                 title="Assiduidade e horas extra"
-                subtitle="Terminais ZKTeco: Não integrado (use importação manual Excel/CSV)."
+                subtitle="Registo directo no sistema ou importação Excel/CSV ligados aos salários. Relógios ZKTeco disponíveis como opção."
                 action={
                   <div className="flex items-center gap-2">
                     <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono min-h-[36px]" />
@@ -2562,13 +2540,8 @@ export function PeopleView({
                         type="button"
                         onClick={async () => {
                           try {
-                            const result = await apiRequest<{ payrollCalculated: boolean }>('/api/hr/attendance/close-month', { method: 'POST', body: JSON.stringify({ period_month: month }) });
-                            setMessage({
-                              tone: result.payrollCalculated ? 'success' : 'warning',
-                              text: result.payrollCalculated
-                                ? `Assiduidade de ${month} fechada. A folha salarial foi calculada automaticamente e está pronta para revisão.`
-                                : `Assiduidade de ${month} fechada. A folha já estava num estado avançado e não foi recalculada automaticamente.`,
-                            });
+                            await apiRequest('/api/hr/attendance/close-month', { method: 'POST', body: JSON.stringify({ period_month: month }) });
+                            setMessage({ tone: 'success', text: `Assiduidade de ${month} fechada e bloqueada.` });
                             void loadTab('assiduidade');
                           } catch (err) {
                             setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao fechar mês.' });
@@ -2588,122 +2561,9 @@ export function PeopleView({
                 <StateBanner
                   tone="info"
                   title={`Período ${month} fechado (imutável)`}
-                  message={`Total de ${attendanceClosed.total_records} registo(s) e ${attendanceClosed.total_absences} falta(s). O processamento salarial foi iniciado a partir destes dados.`}
+                  message={`Total de ${attendanceClosed.total_records} registo(s) e ${attendanceClosed.total_absences} falta(s). Esta informação será usada nos salários.`}
                 />
               )}
-
-              <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">Salários e rubricas da Assiduidade</h3>
-                  <p className="mt-1 text-xs text-slate-500">Registe alterações salariais pela data efectiva e abonos/descontos pela data a que se aplicam. O fecho do mês calcula a folha automaticamente.</p>
-                </div>
-                {!attendanceClosed && perms?.can_create && (
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (salaryEntryForm.work_date.slice(0, 7) !== month) {
-                        setMessage({ tone: 'error', text: 'A data do lançamento deve pertencer ao mês seleccionado.' });
-                        return;
-                      }
-                      try {
-                        await apiRequest('/api/hr/attendance/payroll-entries', {
-                          method: 'POST',
-                          body: JSON.stringify({
-                            ...salaryEntryForm,
-                            payroll_item_id: salaryEntryForm.entry_type === 'rubric' ? salaryEntryForm.payroll_item_id : null,
-                            amount: Number(salaryEntryForm.amount),
-                          }),
-                        });
-                        setMessage({ tone: 'success', text: salaryEntryForm.entry_type === 'base_salary' ? 'Alteração salarial registada.' : 'Rubrica variável registada.' });
-                        setSalaryEntryForm({ ...salaryEntryForm, amount: '', notes: '' });
-                        void loadTab('assiduidade');
-                      } catch (err) {
-                        setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao registar lançamento salarial.' });
-                      }
-                    }}
-                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
-                  >
-                    <label className="text-xs font-medium text-slate-700">
-                      Tipo
-                      <select value={salaryEntryForm.entry_type} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, entry_type: e.target.value as typeof salaryEntryForm.entry_type, payroll_item_id: '' })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs">
-                        <option value="base_salary">Alteração de salário base</option>
-                        <option value="rubric">Abono / desconto</option>
-                      </select>
-                    </label>
-                    <label className="text-xs font-medium text-slate-700">
-                      Colaborador
-                      <select required value={salaryEntryForm.employee_id} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, employee_id: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs">
-                        <option value="">Seleccione</option>
-                        {employees.filter((employee) => employee.status === 'active').map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name}</option>)}
-                      </select>
-                    </label>
-                    <label className="text-xs font-medium text-slate-700">
-                      Data efectiva
-                      <input required type="date" value={salaryEntryForm.work_date} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, work_date: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs font-mono" />
-                    </label>
-                    {salaryEntryForm.entry_type === 'rubric' && (
-                      <label className="text-xs font-medium text-slate-700">
-                        Rubrica
-                        <select required value={salaryEntryForm.payroll_item_id} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, payroll_item_id: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs">
-                          <option value="">Seleccione</option>
-                          {attendancePayrollItems.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.kind === 'earning' ? 'abono' : 'desconto'})</option>)}
-                        </select>
-                      </label>
-                    )}
-                    <label className="text-xs font-medium text-slate-700">
-                      {salaryEntryForm.entry_type === 'base_salary' ? 'Novo salário mensal (MT)' : 'Valor (MT)'}
-                      <input required type="number" min="0.01" step="0.01" value={salaryEntryForm.amount} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, amount: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs font-mono" />
-                    </label>
-                    <label className="text-xs font-medium text-slate-700">
-                      Motivo
-                      <input required minLength={3} maxLength={240} value={salaryEntryForm.notes} onChange={(e) => setSalaryEntryForm({ ...salaryEntryForm, notes: e.target.value })} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 text-xs" />
-                    </label>
-                    <button type="submit" disabled={!employees.some((employee) => employee.status === 'active') || (salaryEntryForm.entry_type === 'rubric' && attendancePayrollItems.length === 0)} className="lg:col-span-6 justify-self-end rounded-lg bg-brand-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
-                      Registar lançamento
-                    </button>
-                  </form>
-                )}
-                {attendancePayrollEntries.length === 0 ? (
-                  <p className="text-xs text-slate-500">Não existem alterações salariais ou rubricas variáveis em {month}.</p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left">
-                      <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                        <tr><th className="px-3 py-2">Data</th><th className="px-3 py-2">Colaborador</th><th className="px-3 py-2">Lançamento</th><th className="px-3 py-2 text-right">Valor</th><th className="px-3 py-2">Motivo</th><th className="px-3 py-2"></th></tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {attendancePayrollEntries.map((entry) => (
-                          <tr key={entry.id}>
-                            <td className="px-3 py-2 font-mono">{formatDateMz(entry.work_date)}</td>
-                            <td className="px-3 py-2 font-medium">{entry.employee_name}</td>
-                            <td className="px-3 py-2">{entry.entry_type === 'base_salary' ? 'Salário base' : `${entry.item_name ?? 'Rubrica'} · ${entry.kind === 'earning' ? 'abono' : 'desconto'}`}</td>
-                            <td className="px-3 py-2 text-right font-mono">{formatMzn(Number(entry.amount))}{entry.entry_type === 'base_salary' ? ' / mês' : ''}</td>
-                            <td className="px-3 py-2">{entry.notes ?? '—'}</td>
-                            <td className="px-3 py-2 text-right">
-                              {!attendanceClosed && perms?.can_edit && (
-                                <button
-                                  type="button"
-                                  aria-label={entry.entry_type === 'base_salary' ? 'Remover alteração salarial' : 'Remover rubrica'}
-                                  onClick={async () => {
-                                    try {
-                                      await apiRequest(`/api/hr/attendance/payroll-entries/${entry.id}`, { method: 'DELETE' });
-                                      setMessage({ tone: 'success', text: 'Rubrica removida.' });
-                                      void loadTab('assiduidade');
-                                    } catch (err) {
-                                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao remover rubrica.' });
-                                    }
-                                  }}
-                                  className="text-slate-500 hover:text-red-700"
-                                ><Trash2 className="h-4 w-4" /></button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </section>
 
               {!attendanceClosed && perms?.can_create && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -2711,11 +2571,25 @@ export function PeopleView({
                     onSubmit={async (e) => {
                       e.preventDefault();
                       try {
+                        const nonWork = isNonWorkingAttendanceStatus(attForm.status);
                         await apiRequest('/api/hr/attendance', {
                           method: 'POST',
-                          body: JSON.stringify({ ...attForm, worked_hours: Number(attForm.worked_hours) || 8, correction_reason: attForm.correction_reason || null }),
+                          body: JSON.stringify({
+                            employee_id: attForm.employee_id,
+                            work_date: attForm.work_date,
+                            shift_id: attForm.shift_id || null,
+                            status: attForm.status,
+                            check_in: nonWork ? null : (attForm.check_in || null),
+                            check_out: nonWork ? null : (attForm.check_out || null),
+                            worked_hours: nonWork ? 0 : (Number(attForm.worked_hours) || 0),
+                            night_hours: nonWork ? 0 : (Number(attForm.night_hours) || 0),
+                            late_minutes: nonWork ? 0 : (Number(attForm.late_minutes) || 0),
+                            notes: attForm.notes.trim() || null,
+                            correction_reason: attForm.correction_reason.trim() || null,
+                          }),
                         });
-                        setMessage({ tone: 'success', text: 'Registo de assiduidade gravado.' });
+                        setMessage({ tone: 'success', text: 'Registo de assiduidade gravado e disponível para o processamento salarial.' });
+                        setAttForm((prev) => ({ ...prev, notes: '', correction_reason: '' }));
                         void loadTab('assiduidade');
                       } catch (err) {
                         setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao gravar presença.' });
@@ -2723,19 +2597,86 @@ export function PeopleView({
                     }}
                     className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
                   >
-                    <p className="text-sm font-semibold text-slate-900">Registo manual / correcção</p>
+                    <p className="text-sm font-semibold text-slate-900">Registo manual / correcção no sistema</p>
                     <div className="grid grid-cols-2 gap-2.5">
                       <select required value={attForm.employee_id} onChange={(e) => setAttForm({ ...attForm, employee_id: e.target.value })} className="rounded border border-slate-300 px-2.5 py-2 text-xs col-span-2">
                         <option value="">Colaborador</option>
-                        {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name}</option>)}
+                        {employees.map((e) => <option key={e.id} value={e.id}>{e.employee_code} — {e.full_name}</option>)}
                       </select>
                       <input required type="date" value={attForm.work_date} onChange={(e) => setAttForm({ ...attForm, work_date: e.target.value })} className="rounded border border-slate-300 px-2.5 py-2 text-xs font-mono" />
-                      <select value={attForm.status} onChange={(e) => setAttForm({ ...attForm, status: e.target.value as AttendanceStatus })} className="rounded border border-slate-300 px-2.5 py-2 text-xs">
+                      <select
+                        value={attForm.status}
+                        onChange={(e) => {
+                          const nextStatus = e.target.value as AttendanceStatus;
+                          if (isNonWorkingAttendanceStatus(nextStatus)) {
+                            setAttForm({ ...attForm, status: nextStatus, worked_hours: '0', night_hours: '0', late_minutes: '0' });
+                          } else {
+                            const auto = calculateWorkedAndNightHours(attForm.check_in, attForm.check_out);
+                            setAttForm({
+                              ...attForm,
+                              status: nextStatus,
+                              worked_hours: String(auto?.workedHours ?? 8),
+                              night_hours: String(auto?.nightHours ?? 0),
+                            });
+                          }
+                        }}
+                        className="rounded border border-slate-300 px-2.5 py-2 text-xs"
+                      >
                         {ATTENDANCE_STATUSES.map((s) => <option key={s} value={s}>{ATTENDANCE_STATUS_LABELS[s]}</option>)}
                       </select>
-                      <input type="time" value={attForm.check_in} onChange={(e) => setAttForm({ ...attForm, check_in: e.target.value })} className="rounded border border-slate-300 px-2.5 py-2 text-xs font-mono" />
-                      <input type="time" value={attForm.check_out} onChange={(e) => setAttForm({ ...attForm, check_out: e.target.value })} className="rounded border border-slate-300 px-2.5 py-2 text-xs font-mono" />
-                      <input placeholder="Justificação (obrigatória em correcção)" value={attForm.correction_reason} onChange={(e) => setAttForm({ ...attForm, correction_reason: e.target.value })} className="rounded border border-slate-300 px-2.5 py-2 text-xs col-span-2" />
+                      <input
+                        type="time"
+                        disabled={isNonWorkingAttendanceStatus(attForm.status)}
+                        value={attForm.check_in}
+                        onChange={(e) => {
+                          const nextIn = e.target.value;
+                          const auto = calculateWorkedAndNightHours(nextIn, attForm.check_out);
+                          setAttForm({
+                            ...attForm,
+                            check_in: nextIn,
+                            worked_hours: auto ? String(auto.workedHours) : attForm.worked_hours,
+                            night_hours: auto ? String(auto.nightHours) : attForm.night_hours,
+                          });
+                        }}
+                        className="rounded border border-slate-300 px-2.5 py-2 text-xs font-mono disabled:bg-slate-50"
+                      />
+                      <input
+                        type="time"
+                        disabled={isNonWorkingAttendanceStatus(attForm.status)}
+                        value={attForm.check_out}
+                        onChange={(e) => {
+                          const nextOut = e.target.value;
+                          const auto = calculateWorkedAndNightHours(attForm.check_in, nextOut);
+                          setAttForm({
+                            ...attForm,
+                            check_out: nextOut,
+                            worked_hours: auto ? String(auto.workedHours) : attForm.worked_hours,
+                            night_hours: auto ? String(auto.nightHours) : attForm.night_hours,
+                          });
+                        }}
+                        className="rounded border border-slate-300 px-2.5 py-2 text-xs font-mono disabled:bg-slate-50"
+                      />
+                      <label className="text-[11px] text-slate-600">
+                        Horas trab.
+                        <input type="number" step="0.25" min="0" max="24" disabled={isNonWorkingAttendanceStatus(attForm.status)} value={attForm.worked_hours} onChange={(e) => setAttForm({ ...attForm, worked_hours: e.target.value })} className="mt-0.5 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono disabled:bg-slate-50" />
+                      </label>
+                      <label className="text-[11px] text-slate-600">
+                        Nocturnas (+25%)
+                        <input type="number" step="0.25" min="0" max="24" disabled={isNonWorkingAttendanceStatus(attForm.status)} value={attForm.night_hours} onChange={(e) => setAttForm({ ...attForm, night_hours: e.target.value })} className="mt-0.5 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono disabled:bg-slate-50" />
+                      </label>
+                      <label className="text-[11px] text-slate-600">
+                        Atraso (min)
+                        <input type="number" min="0" max="600" disabled={isNonWorkingAttendanceStatus(attForm.status)} value={attForm.late_minutes} onChange={(e) => setAttForm({ ...attForm, late_minutes: e.target.value })} className="mt-0.5 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono disabled:bg-slate-50" />
+                      </label>
+                      <label className="text-[11px] text-slate-600">
+                        Turno (opcional)
+                        <select value={attForm.shift_id} onChange={(e) => setAttForm({ ...attForm, shift_id: e.target.value })} className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1.5 text-xs">
+                          <option value="">Sem turno</option>
+                          {shifts.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
+                        </select>
+                      </label>
+                      <input placeholder="Observações (opcional)" value={attForm.notes} onChange={(e) => setAttForm({ ...attForm, notes: e.target.value })} className="rounded border border-slate-300 px-2.5 py-2 text-xs col-span-2" />
+                      <input placeholder="Justificação (obrigatória ao corrigir registo existente)" value={attForm.correction_reason} onChange={(e) => setAttForm({ ...attForm, correction_reason: e.target.value })} className="rounded border border-slate-300 px-2.5 py-2 text-xs col-span-2" />
                     </div>
                     <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg min-h-[38px]">Gravar presença</button>
                   </form>
@@ -2778,119 +2719,140 @@ export function PeopleView({
               )}
 
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                      <Upload className="w-4 h-4 text-brand-700" />
-                      Registo manual por planilha
-                    </div>
-                    <p className="mt-1 text-xs text-slate-500">Para empresas sem relógio de ponto. Preencha a folha do mês seleccionado no mapa anual.</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                    <Upload className="w-4 h-4 text-brand-700" />
+                    Importar Excel (.xlsx), CSV ou ficheiro ZKTeco (.dat/.txt)
                   </div>
                   <button
                     type="button"
-                    onClick={() => void downloadProtectedFile('/api/hr/attendance/import-template', 'modelo-assiduidade.xlsx').catch((err) => setMessage({
-                      tone: 'error',
-                      text: err instanceof Error ? err.message : 'Não foi possível descarregar o modelo.',
-                    }))}
-                    className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    onClick={() => void downloadProtectedFile('/api/hr/attendance/import-template', 'modelo_assiduidade_ost.xlsx').catch((err) => setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao descarregar modelo.' }))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-800 bg-brand-50 border border-brand-200 rounded-lg hover:bg-brand-100"
                   >
-                    <Download className="h-4 w-4" /> Descarregar modelo Excel
+                    <Download className="w-3.5 h-3.5" />
+                    Descarregar modelo Excel
                   </button>
                 </div>
-                {perms?.can_create && (
+                <p className="text-xs text-slate-600">
+                  Colunas: Código colaborador, Data, Estado, Entrada, Saída, Horas trabalhadas, Horas nocturnas, Atraso (min), Notas. As horas e o adicional nocturno (20h–06h) são calculados automaticamente se ficarem vazios.
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
                   <input
                     type="file"
-                    accept=".xlsx,.csv"
-                    disabled={attImportLoading}
+                    accept=".xlsx,.csv,.dat,.txt"
+                    disabled={Boolean(attendanceClosed) || !perms?.can_create}
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
-                      e.target.value = '';
                       if (!file) return;
-                      setAttImportLoading(true);
-                      setAttPreview(null);
-                      setMessage(null);
                       const fd = new FormData();
                       fd.append('file', file);
                       try {
-                        const preview = await apiRequest<{
-                          validRows: AttendanceImportRow[];
-                          errors: Array<{ rowNumber: number; message: string }>;
-                        }>(`/api/hr/attendance/import-preview?month=${encodeURIComponent(month)}`, { method: 'POST', body: fd });
-                        setAttPreview(preview);
+                        const prev = await apiRequest<NonNullable<typeof attPreview>>('/api/hr/attendance/import-preview', { method: 'POST', body: fd });
+                        setAttPreview(prev);
+                        setMessage({
+                          tone: prev.errors.length > 0 ? 'warning' : 'success',
+                          text: `Ficheiro lido: ${prev.validRows.length} registo(s) válido(s) e ${prev.errors.length} erro(s). Reveja e clique em "Confirmar importação".`,
+                        });
                       } catch (err) {
+                        setAttPreview(null);
                         setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao ler ficheiro.' });
-                      } finally {
-                        setAttImportLoading(false);
                       }
+                      e.target.value = '';
                     }}
                     className="text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded file:border-0 file:bg-slate-100 disabled:opacity-50"
                   />
-                )}
-                <p className="text-xs text-slate-500">A importação lê apenas a folha do mês seleccionado e valida períodos fechados e marcações existentes.</p>
-                {attImportLoading && <p role="status" className="text-xs text-slate-600">A validar ou guardar as marcações...</p>}
+                  {attPreview && attPreview.validRows.length > 0 && !attendanceClosed && perms?.can_create && (
+                    <button
+                      type="button"
+                      disabled={attCommitting}
+                      onClick={async () => {
+                        setAttCommitting(true);
+                        try {
+                          const res = await apiRequest<{ importedCount: number; updatedCount: number; skippedClosedCount: number }>(
+                            '/api/hr/attendance/import-commit',
+                            {
+                              method: 'POST',
+                              body: JSON.stringify({
+                                source: attPreview.source,
+                                rows: attPreview.validRows.map((r) => ({
+                                  employee_id: r.employee_id,
+                                  work_date: r.work_date,
+                                  status: r.status,
+                                  check_in: r.check_in,
+                                  check_out: r.check_out,
+                                  worked_hours: r.worked_hours,
+                                  night_hours: r.night_hours,
+                                  late_minutes: r.late_minutes,
+                                  notes: r.notes,
+                                })),
+                              }),
+                            }
+                          );
+                          setAttPreview(null);
+                          setMessage({
+                            tone: 'success',
+                            text: `Importação concluída: ${res.importedCount} novo(s), ${res.updatedCount} actualizado(s)${res.skippedClosedCount > 0 ? `, ${res.skippedClosedCount} ignorado(s) por mês fechado` : ''}.`,
+                          });
+                          void loadTab('assiduidade');
+                        } catch (err) {
+                          setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao gravar importação.' });
+                        } finally {
+                          setAttCommitting(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {attCommitting ? 'A gravar...' : `Confirmar importação (${attPreview.validRows.length})`}
+                    </button>
+                  )}
+                  {attPreview && (
+                    <button type="button" onClick={() => setAttPreview(null)} className="text-xs text-slate-500 hover:text-slate-800 underline">
+                      Limpar pré-visualização
+                    </button>
+                  )}
+                </div>
+
                 {attPreview && (
-                  <div className="space-y-3">
-                    <p className="text-xs font-medium text-slate-800">
+                  <div className="space-y-2 pt-2">
+                    <p className="text-xs font-medium text-slate-700">
                       Pré-visualização: {attPreview.validRows.length} linha(s) válida(s) · {attPreview.errors.length} erro(s).
                     </p>
+                    {attPreview.errors.length > 0 && (
+                      <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 space-y-1 max-h-36 overflow-y-auto">
+                        {attPreview.errors.map((err, i) => (
+                          <p key={i}>Linha {err.rowNumber}: {err.message}</p>
+                        ))}
+                      </div>
+                    )}
                     {attPreview.validRows.length > 0 && (
-                      <div className="max-h-52 overflow-auto rounded-lg border border-slate-200">
-                        <table className="w-full text-left text-xs">
-                          <thead className="sticky top-0 bg-slate-50 text-slate-600">
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg max-h-56 overflow-y-auto">
+                        <table className="w-full text-xs text-left">
+                          <thead className="bg-slate-50 text-slate-600 sticky top-0">
                             <tr>
-                              <th className="px-3 py-2">Colaborador</th>
-                              <th className="px-3 py-2">Data</th>
-                              <th className="px-3 py-2">Estado</th>
-                              <th className="px-3 py-2">Entrada / saída</th>
-                              <th className="px-3 py-2 text-right">Horas</th>
+                              <th className="px-3 py-1.5">Colaborador</th>
+                              <th className="px-3 py-1.5">Data</th>
+                              <th className="px-3 py-1.5">Estado</th>
+                              <th className="px-3 py-1.5">Entrada / Saída</th>
+                              <th className="px-3 py-1.5">Horas / Noct.</th>
+                              <th className="px-3 py-1.5">Acção</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {attPreview.validRows.slice(0, 10).map((row, index) => (
-                              <tr key={`${row.employee_code}-${row.work_date}-${index}`}>
-                                <td className="px-3 py-2 font-medium">{row.employee_code}</td>
-                                <td className="px-3 py-2 font-mono">{formatDateMz(row.work_date)}</td>
-                                <td className="px-3 py-2">{ATTENDANCE_STATUS_LABELS[row.status]}</td>
-                                <td className="px-3 py-2 font-mono">{row.check_in ?? '—'} / {row.check_out ?? '—'}</td>
-                                <td className="px-3 py-2 text-right">{row.worked_hours ?? 'automático'}</td>
+                            {attPreview.validRows.slice(0, 50).map((r) => (
+                              <tr key={`${r.employee_id}-${r.work_date}-${r.rowNumber}`}>
+                                <td className="px-3 py-1.5">{r.employee_code} — {r.employee_name}</td>
+                                <td className="px-3 py-1.5 font-mono">{formatDateMz(r.work_date)}</td>
+                                <td className="px-3 py-1.5">{ATTENDANCE_STATUS_LABELS[r.status]}</td>
+                                <td className="px-3 py-1.5 font-mono">{r.check_in ?? '—'} / {r.check_out ?? '—'}</td>
+                                <td className="px-3 py-1.5 font-mono">{r.worked_hours}h / {r.night_hours}h</td>
+                                <td className="px-3 py-1.5">{r.will_update ? 'Actualizar' : 'Inserir'}</td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
-                        {attPreview.validRows.length > 10 && (
-                          <p className="border-t border-slate-100 px-3 py-2 text-xs text-slate-500">
-                            A mostrar 10 de {attPreview.validRows.length} registos válidos.
-                          </p>
-                        )}
                       </div>
                     )}
-                    {attPreview.errors.length > 0 && (
-                      <div className="max-h-40 overflow-y-auto rounded-lg border border-red-200 bg-red-50 p-3">
-                        {attPreview.errors.map((error, index) => (
-                          <p key={`${error.rowNumber}-${index}`} className="text-xs text-red-700">
-                            Linha {error.rowNumber}: {error.message}
-                          </p>
-                        ))}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={!attPreview.validRows.length || attPreview.errors.length > 0 || attImportLoading}
-                        onClick={() => void commitAttendanceImport()}
-                        className="min-h-9 rounded-lg bg-brand-700 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        Confirmar importação
-                      </button>
-                      <button
-                        type="button"
-                        disabled={attImportLoading}
-                        onClick={() => setAttPreview(null)}
-                        className="min-h-9 rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
                   </div>
                 )}
               </div>
@@ -2910,8 +2872,36 @@ export function PeopleView({
                           <td className="px-4 py-2.5 text-right">
                             {o.status === 'pending' && perms?.can_approve && (
                               <div className="flex justify-end gap-2">
-                                <button type="button" onClick={async () => { await apiRequest(`/api/hr/overtime/${o.id}/decide`, { method: 'POST', body: JSON.stringify({ decision: 'approved' }) }); void loadTab('assiduidade'); }} className="text-emerald-700 font-semibold hover:underline">Aprovar</button>
-                                <button type="button" onClick={async () => { await apiRequest(`/api/hr/overtime/${o.id}/decide`, { method: 'POST', body: JSON.stringify({ decision: 'rejected' }) }); void loadTab('assiduidade'); }} className="text-red-700 font-semibold hover:underline">Recusar</button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiRequest(`/api/hr/overtime/${o.id}/decide`, { method: 'POST', body: JSON.stringify({ decision: 'approved' }) });
+                                      setMessage({ tone: 'success', text: 'Pedido de horas extra aprovado.' });
+                                      void loadTab('assiduidade');
+                                    } catch (err) {
+                                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao aprovar horas extra.' });
+                                    }
+                                  }}
+                                  className="text-emerald-700 font-semibold hover:underline"
+                                >
+                                  Aprovar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiRequest(`/api/hr/overtime/${o.id}/decide`, { method: 'POST', body: JSON.stringify({ decision: 'rejected' }) });
+                                      setMessage({ tone: 'success', text: 'Pedido de horas extra recusado.' });
+                                      void loadTab('assiduidade');
+                                    } catch (err) {
+                                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao recusar horas extra.' });
+                                    }
+                                  }}
+                                  className="text-red-700 font-semibold hover:underline"
+                                >
+                                  Recusar
+                                </button>
                               </div>
                             )}
                           </td>
@@ -2926,9 +2916,14 @@ export function PeopleView({
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    await apiRequest('/api/hr/shifts', { method: 'POST', body: JSON.stringify(shiftForm) });
-                    setShiftForm({ code: '', name: '', start_time: '08:00', end_time: '17:00', is_night_shift: false });
-                    void loadTab('assiduidade');
+                    try {
+                      await apiRequest('/api/hr/shifts', { method: 'POST', body: JSON.stringify(shiftForm) });
+                      setShiftForm({ code: '', name: '', start_time: '08:00', end_time: '17:00', is_night_shift: false });
+                      setMessage({ tone: 'success', text: 'Turno criado.' });
+                      void loadTab('assiduidade');
+                    } catch (err) {
+                      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Erro ao criar turno.' });
+                    }
                   }}
                   className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap gap-2 items-center"
                 >
@@ -2942,13 +2937,29 @@ export function PeopleView({
                 </form>
               )}
 
+              <ZktecoOptionalPanel
+                employees={employees}
+                canCreate={Boolean(perms?.can_create)}
+                canEdit={Boolean(perms?.can_edit)}
+                onSynced={() => void loadTab('assiduidade')}
+              />
+
               {attendanceRows.length === 0 ? (
                 <EmptyState title={`Sem registos em ${month}`} description="Registe presenças manualmente ou importe um ficheiro Excel/CSV." />
               ) : (
                 <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                      <tr><th className="px-4 py-2.5">Data</th><th className="px-4 py-2.5">Colaborador</th><th className="px-4 py-2.5">Estado</th><th className="px-4 py-2.5">Entrada / Saída</th><th className="px-4 py-2.5">Justificação</th></tr>
+                      <tr>
+                        <th className="px-4 py-2.5">Data</th>
+                        <th className="px-4 py-2.5">Colaborador</th>
+                        <th className="px-4 py-2.5">Estado</th>
+                        <th className="px-4 py-2.5">Entrada / Saída</th>
+                        <th className="px-4 py-2.5">Horas / Noct.</th>
+                        <th className="px-4 py-2.5">Origem</th>
+                        <th className="px-4 py-2.5">Justificação / Notas</th>
+                        <th className="px-4 py-2.5 text-right">Acção</th>
+                      </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {attendanceRows.map((a) => (
@@ -2957,7 +2968,37 @@ export function PeopleView({
                           <td className="px-4 py-2.5 font-medium">{a.employee_name}</td>
                           <td className="px-4 py-2.5">{ATTENDANCE_STATUS_LABELS[a.status]}</td>
                           <td className="px-4 py-2.5 font-mono">{a.check_in ?? '—'} / {a.check_out ?? '—'}</td>
-                          <td className="px-4 py-2.5 text-slate-500">{a.correction_reason ?? '—'}</td>
+                          <td className="px-4 py-2.5 font-mono">{Number(a.worked_hours ?? 0)}h / {Number(a.night_hours ?? 0)}h</td>
+                          <td className="px-4 py-2.5 text-slate-500">
+                            {a.source === 'excel_import' ? 'Excel/CSV' : a.source === 'zkteco_file' ? 'ZKTeco Ficheiro' : a.source === 'zkteco_push' ? 'ZKTeco Push' : 'Manual'}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-500">{a.correction_reason ?? a.notes ?? '—'}</td>
+                          <td className="px-4 py-2.5 text-right">
+                            {!attendanceClosed && perms?.can_create && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAttForm({
+                                    employee_id: a.employee_id,
+                                    work_date: a.work_date.slice(0, 10),
+                                    shift_id: a.shift_id ?? '',
+                                    status: a.status,
+                                    check_in: a.check_in ?? '08:00',
+                                    check_out: a.check_out ?? '17:00',
+                                    worked_hours: String(a.worked_hours ?? '0'),
+                                    night_hours: String(a.night_hours ?? '0'),
+                                    late_minutes: String(a.late_minutes ?? 0),
+                                    notes: a.notes ?? '',
+                                    correction_reason: '',
+                                  });
+                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                                className="text-brand-700 font-semibold hover:underline"
+                              >
+                                Corrigir
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

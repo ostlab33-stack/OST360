@@ -39,6 +39,7 @@ export const PURCHASE_DOC_TYPES = [
   'factura_compra',
   'despesa',
   'auto_factura_ispc',
+  'devolucao_compra',
 ] as const;
 export type PurchaseDocType = (typeof PURCHASE_DOC_TYPES)[number];
 
@@ -47,6 +48,7 @@ export const PURCHASE_DOC_LABELS: Record<PurchaseDocType, string> = {
   factura_compra: 'Factura de compra',
   despesa: 'Despesa',
   auto_factura_ispc: 'Auto-factura ISPC (fornecedor não registado)',
+  devolucao_compra: 'Devolução / NC fornecedor',
 };
 
 export const TAX_CODES = ['normal_16', 'reduzida_5', 'isento', 'ispc_nao_sujeito'] as const;
@@ -59,7 +61,7 @@ export const TAX_CODE_LABELS: Record<TaxCode, string> = {
   ispc_nao_sujeito: 'Sem IVA (Regime ISPC)',
 };
 
-export const STOCK_MOVEMENT_TYPES = ['entrada', 'saida', 'transferencia', 'contagem', 'venda', 'compra'] as const;
+export const STOCK_MOVEMENT_TYPES = ['entrada', 'saida', 'transferencia', 'contagem', 'venda', 'compra', 'devolucao', 'ajuste_inventario'] as const;
 export type StockMovementType = (typeof STOCK_MOVEMENT_TYPES)[number];
 
 export const STOCK_MOVEMENT_LABELS: Record<StockMovementType, string> = {
@@ -69,6 +71,8 @@ export const STOCK_MOVEMENT_LABELS: Record<StockMovementType, string> = {
   contagem: 'Ajuste de contagem',
   venda: 'Saída por venda',
   compra: 'Entrada por compra',
+  devolucao: 'Devolução',
+  ajuste_inventario: 'Acerto de inventário físico',
 };
 
 export const customerSchema = z.object({
@@ -135,10 +139,12 @@ export const createSalesDocSchema = z.object({
   customer_id: z.string().uuid(),
   establishment_id: z.string().uuid().optional().nullable(),
   warehouse_id: z.string().uuid().optional().nullable(),
+  series_id: z.string().uuid().optional().nullable(),
   related_doc_id: z.string().uuid().optional().nullable(),
   issue_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use o formato AAAA-MM-DD.'),
   due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
   currency: z.string().trim().length(3).default('MZN'),
+  fx_rate: z.number().min(0.0001).max(1_000_000).default(1),
   notes: z.string().trim().max(500).optional().nullable(),
   lines: z.array(salesLineInputSchema).min(1, 'Adicione pelo menos uma linha.'),
 });

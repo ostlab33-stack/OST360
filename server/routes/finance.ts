@@ -11,6 +11,9 @@ import {
   fixedAssetSchema,
   treasuryAccountSchema,
   treasuryMovementSchema,
+  updateChartAccountSchema,
+  updateFixedAssetSchema,
+  updateTreasuryAccountSchema,
   type AccountClass,
 } from '../../shared/financeSchemas.ts';
 import {
@@ -104,7 +107,7 @@ router.get('/treasury/overview', requireTenant, requirePermission('dinheiro', 'c
         openPayables,
         projectedBalance: Math.round((currentBalanceTotal + openReceivables - openPayables) * 100) / 100,
       },
-      fxApiStatus: 'Não integrado',
+      fxApiStatus: 'Actualização futura (API pública indisponível — registo manual)',
     };
   });
   return res.json(data);
@@ -136,6 +139,45 @@ router.post('/treasury/accounts', requireTenant, requirePermission('dinheiro', '
   }
 });
 
+router.patch('/treasury/accounts/:id', requireTenant, requirePermission('dinheiro', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id);
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = updateTreasuryAccountSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const cur = await client.query(`SELECT * FROM treasury_accounts WHERE id = $1 FOR UPDATE`, [id]);
+      if (!cur.rowCount) return null;
+      const old = cur.rows[0];
+      const r = await client.query(
+        `UPDATE treasury_accounts
+         SET code = $2, name = $3, account_type = $4, is_active = $5
+         WHERE id = $1 RETURNING *`,
+        [
+          id,
+          d.code !== undefined ? d.code.toUpperCase() : old.code,
+          d.name ?? old.name,
+          d.account_type ?? old.account_type,
+          d.is_active !== undefined ? d.is_active : old.is_active,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'treasury_account.update', entityType: 'treasury_accounts', entityId: id,
+        before: old, after: r.rows[0], ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!out) return res.status(404).json({ error: 'Conta de tesouraria não encontrada.' });
+    return res.json(out);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de conta já existe.' });
+    return res.status(500).json({ error: 'Erro ao actualizar conta de tesouraria.' });
+  }
+});
+
 router.post('/treasury/movements', requireTenant, requirePermission('dinheiro', 'can_create'), async (req: AuthenticatedRequest, res) => {
   const parsed = treasuryMovementSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Movimento inválido.' });
@@ -146,35 +188,52 @@ router.post('/treasury/movements', requireTenant, requirePermission('dinheiro', 
   }
   const amountMzn = Math.round(d.amount * d.fx_rate * 100) / 100;
 
-  const created = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    const r = await client.query(
-      `INSERT INTO treasury_movements (
-        company_id, account_id, target_account_id, movement_type, movement_date,
-        amount, currency, fx_rate, amount_mzn, description, reference, created_by_membership_id
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-      [
-        t.companyId, d.account_id, d.target_account_id || null, d.movement_type, d.movement_date,
-        d.amount, d.currency.toUpperCase(), d.fx_rate, amountMzn, d.description, d.reference ?? null, t.membershipId,
-      ]
-    );
+  try {
+    const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const accCheck = await client.query(`SELECT id, is_active FROM treasury_accounts WHERE id = $1 FOR UPDATE`, [d.account_id]);
+      if (!accCheck.rowCount) return { status: 404, error: 'Conta de tesouraria não encontrada.' };
+      if (!accCheck.rows[0].is_active) return { status: 400, error: 'A conta de tesouraria seleccionada está inactiva.' };
 
-    if (d.movement_type === 'entrada') {
-      await client.query(`UPDATE treasury_accounts SET current_balance = current_balance + $2 WHERE id = $1`, [d.account_id, amountMzn]);
-    } else if (d.movement_type === 'saida') {
-      await client.query(`UPDATE treasury_accounts SET current_balance = current_balance - $2 WHERE id = $1`, [d.account_id, amountMzn]);
-    } else if (d.target_account_id) {
-      await client.query(`UPDATE treasury_accounts SET current_balance = current_balance - $2 WHERE id = $1`, [d.account_id, amountMzn]);
-      await client.query(`UPDATE treasury_accounts SET current_balance = current_balance + $2 WHERE id = $1`, [d.target_account_id, amountMzn]);
-    }
+      if (d.movement_type === 'transferencia' && d.target_account_id) {
+        const dstCheck = await client.query(`SELECT id, is_active FROM treasury_accounts WHERE id = $1 FOR UPDATE`, [d.target_account_id]);
+        if (!dstCheck.rowCount) return { status: 404, error: 'Conta de destino não encontrada.' };
+        if (!dstCheck.rows[0].is_active) return { status: 400, error: 'A conta de destino está inactiva.' };
+      }
 
-    await writeAuditLog(client, {
-      companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
-      action: 'treasury_movement.create', entityType: 'treasury_movements', entityId: r.rows[0].id,
-      after: r.rows[0], ipPrefix: req.ipPrefix, requestId: req.requestId,
+      const r = await client.query(
+        `INSERT INTO treasury_movements (
+          company_id, account_id, target_account_id, movement_type, movement_date,
+          amount, currency, fx_rate, amount_mzn, description, reference, created_by_membership_id
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+        [
+          t.companyId, d.account_id, d.target_account_id || null, d.movement_type, d.movement_date,
+          d.amount, d.currency.toUpperCase(), d.fx_rate, amountMzn, d.description, d.reference ?? null, t.membershipId,
+        ]
+      );
+
+      if (d.movement_type === 'entrada') {
+        await client.query(`UPDATE treasury_accounts SET current_balance = current_balance + $2 WHERE id = $1`, [d.account_id, amountMzn]);
+      } else if (d.movement_type === 'saida') {
+        await client.query(`UPDATE treasury_accounts SET current_balance = current_balance - $2 WHERE id = $1`, [d.account_id, amountMzn]);
+      } else if (d.target_account_id) {
+        await client.query(`UPDATE treasury_accounts SET current_balance = current_balance - $2 WHERE id = $1`, [d.account_id, amountMzn]);
+        await client.query(`UPDATE treasury_accounts SET current_balance = current_balance + $2 WHERE id = $1`, [d.target_account_id, amountMzn]);
+      }
+
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'treasury_movement.create', entityType: 'treasury_movements', entityId: r.rows[0].id,
+        after: r.rows[0], ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
+      return { status: 201, movement: r.rows[0] };
     });
-    return r.rows[0];
-  });
-  return res.status(201).json(created);
+    if (out.status !== 201) return res.status(out.status).json({ error: out.error });
+    return res.status(201).json(out.movement);
+  } catch (err: unknown) {
+    const code = (err as { code?: string }).code;
+    if (code === '23503') return res.status(400).json({ error: 'Conta de tesouraria inválida.' });
+    return res.status(500).json({ error: 'Erro ao registar movimento de tesouraria.' });
+  }
 });
 
 router.post('/treasury/cash-closures', requireTenant, requirePermission('dinheiro', 'can_approve'), async (req: AuthenticatedRequest, res) => {
@@ -183,9 +242,9 @@ router.post('/treasury/cash-closures', requireTenant, requirePermission('dinheir
   const t = req.tenant!;
   const d = parsed.data;
 
-  const created = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+  const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
     const accRes = await client.query(`SELECT current_balance FROM treasury_accounts WHERE id = $1`, [d.account_id]);
-    if (!accRes.rowCount) throw new Error('Conta não encontrada.');
+    if (!accRes.rowCount) return { status: 404, error: 'Conta não encontrada.' };
     const expected = Number(accRes.rows[0].current_balance);
     const variance = calculateCashClosureVariance(expected, d.counted_balance);
     const r = await client.query(
@@ -198,9 +257,10 @@ router.post('/treasury/cash-closures', requireTenant, requirePermission('dinheir
       action: 'cash_closure.create', entityType: 'cash_closures', entityId: r.rows[0].id, after: r.rows[0],
       ipPrefix: req.ipPrefix, requestId: req.requestId,
     });
-    return r.rows[0];
+    return { status: 201, closure: r.rows[0] };
   });
-  return res.status(201).json(created);
+  if (out.status !== 201) return res.status(out.status).json({ error: out.error });
+  return res.status(201).json(out.closure);
 });
 
 router.post('/treasury/exchange-rates', requireTenant, requirePermission('dinheiro', 'can_create'), async (req: AuthenticatedRequest, res) => {
@@ -218,6 +278,11 @@ router.post('/treasury/exchange-rates', requireTenant, requirePermission('dinhei
        RETURNING *`,
       [t.companyId, d.currency.toUpperCase(), d.rate_to_mzn, d.effective_date, d.source_note]
     );
+    await writeAuditLog(client, {
+      companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+      action: 'exchange_rate.upsert', entityType: 'exchange_rates', entityId: r.rows[0].id,
+      after: r.rows[0], ipPrefix: req.ipPrefix, requestId: req.requestId,
+    });
     return r.rows[0];
   });
   return res.status(201).json(saved);
@@ -255,6 +320,8 @@ router.post('/treasury/statements/import', requireTenant, requirePermission('din
     });
 
     const imported = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const accCheck = await client.query(`SELECT id FROM treasury_accounts WHERE id = $1`, [accountId]);
+      if (!accCheck.rowCount) return null;
       let count = 0;
       for (const l of linesToInsert) {
         await client.query(
@@ -264,8 +331,14 @@ router.post('/treasury/statements/import', requireTenant, requirePermission('din
         );
         count++;
       }
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'bank_statement.import', entityType: 'bank_statement_lines',
+        after: { account_id: accountId, importedCount: count }, ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
       return { importedCount: count };
     });
+    if (!imported) return res.status(404).json({ error: 'Conta bancária não encontrada.' });
     return res.status(201).json(imported);
   } catch {
     return res.status(400).json({ error: 'Não foi possível importar o extracto. Use colunas: Data (AAAA-MM-DD); Descrição; Valor; Referência.' });
@@ -278,16 +351,23 @@ router.post('/treasury/statements/:lineId/reconcile', requireTenant, requirePerm
   if (!isUuid(lineId) || !isUuid(movementId)) return res.status(400).json({ error: 'Identificadores inválidos.' });
   const t = req.tenant!;
 
-  const ok = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+  const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    const mov = await client.query(`SELECT id FROM treasury_movements WHERE id = $1`, [movementId]);
+    if (!mov.rowCount) return { status: 404, error: 'Movimento não encontrado.' };
     const l = await client.query(
       `UPDATE bank_statement_lines SET matched_movement_id = $2, reconciled_at = now() WHERE id = $1 RETURNING id`,
       [lineId, movementId]
     );
-    if (!l.rowCount) return false;
+    if (!l.rowCount) return { status: 404, error: 'Linha de extracto não encontrada.' };
     await client.query(`UPDATE treasury_movements SET reconciled = true WHERE id = $1`, [movementId]);
-    return true;
+    await writeAuditLog(client, {
+      companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+      action: 'bank_statement.reconcile', entityType: 'bank_statement_lines', entityId: lineId,
+      after: { matched_movement_id: movementId }, ipPrefix: req.ipPrefix, requestId: req.requestId,
+    });
+    return { status: 200 };
   });
-  if (!ok) return res.status(404).json({ error: 'Linha de extracto não encontrada.' });
+  if (out.status !== 200) return res.status(out.status).json({ error: out.error });
   return res.json({ ok: true });
 });
 
@@ -298,7 +378,7 @@ router.post('/treasury/statements/:lineId/reconcile', requireTenant, requirePerm
 router.get('/accounting/overview', requireTenant, requirePermission('contabilidade', 'can_view'), async (req: AuthenticatedRequest, res) => {
   const t = req.tenant!;
   const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    const [accounts, entries, closures, assets, trialRes, mappingsRes] = await Promise.all([
+    const [accounts, entries, closures, assets, trialRes, mappingsRes, costCentersRes] = await Promise.all([
       client.query(`SELECT * FROM chart_of_accounts ORDER BY code ASC`),
       client.query(`SELECT * FROM journal_entries ORDER BY entry_date DESC, entry_number DESC LIMIT 50`),
       client.query(`SELECT * FROM accounting_period_closures ORDER BY period_month DESC`),
@@ -318,6 +398,7 @@ router.get('/accounting/overview', requireTenant, requirePermission('contabilida
          FROM accounting_mappings m
          JOIN chart_of_accounts a ON a.id = m.account_id`
       ),
+      client.query(`SELECT id, code, name FROM cost_centers ORDER BY code ASC`),
     ]);
 
     const trialBalance = trialRes.rows.map((r) => ({
@@ -335,6 +416,7 @@ router.get('/accounting/overview', requireTenant, requirePermission('contabilida
       closures: closures.rows,
       assets: assets.rows,
       mappings: mappingsRes.rows,
+      costCenters: costCentersRes.rows,
       trialBalance,
       statements: computeFinancialStatements(trialBalance),
     };
@@ -414,12 +496,57 @@ router.post('/accounting/accounts', requireTenant, requirePermission('contabilid
          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
         [t.companyId, d.code, d.name, d.account_class, d.parent_code || null, d.is_postable, d.standard]
       );
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'chart_account.create', entityType: 'chart_of_accounts', entityId: r.rows[0].id,
+        after: r.rows[0], ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
       return r.rows[0];
     });
     return res.status(201).json(created);
   } catch (err: unknown) {
     if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de conta já existe.' });
     return res.status(500).json({ error: 'Erro ao criar conta.' });
+  }
+});
+
+router.patch('/accounting/accounts/:id', requireTenant, requirePermission('contabilidade', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id);
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = updateChartAccountSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  const t = req.tenant!;
+  const d = parsed.data;
+  try {
+    const updated = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const cur = await client.query(`SELECT * FROM chart_of_accounts WHERE id = $1 FOR UPDATE`, [id]);
+      if (!cur.rowCount) return null;
+      const old = cur.rows[0];
+      const r = await client.query(
+        `UPDATE chart_of_accounts
+         SET name = $2, account_class = $3, parent_code = $4, is_postable = $5, is_active = $6
+         WHERE id = $1 RETURNING *`,
+        [
+          id,
+          d.name ?? old.name,
+          d.account_class ?? old.account_class,
+          d.parent_code !== undefined ? (d.parent_code || null) : old.parent_code,
+          d.is_postable !== undefined ? d.is_postable : old.is_postable,
+          d.is_active !== undefined ? d.is_active : old.is_active,
+        ]
+      );
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'chart_account.update', entityType: 'chart_of_accounts', entityId: id,
+        before: old, after: r.rows[0], ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
+      return r.rows[0];
+    });
+    if (!updated) return res.status(404).json({ error: 'Conta não encontrada.' });
+    return res.json(updated);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de conta já existe.' });
+    return res.status(500).json({ error: 'Erro ao actualizar conta.' });
   }
 });
 
@@ -514,9 +641,9 @@ router.post('/accounting/entries', requireTenant, requirePermission('contabilida
       for (let i = 0; i < d.lines.length; i++) {
         const l = d.lines[i];
         await client.query(
-          `INSERT INTO journal_entry_lines (company_id, entry_id, account_id, description, debit, credit, sort_order)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-          [t.companyId, entry.id, l.account_id, l.description ?? d.description, l.debit, l.credit, i]
+          `INSERT INTO journal_entry_lines (company_id, entry_id, account_id, cost_center_id, description, debit, credit, sort_order)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [t.companyId, entry.id, l.account_id, l.cost_center_id || null, l.description ?? d.description, l.debit, l.credit, i]
         );
       }
 
@@ -566,9 +693,9 @@ router.post('/accounting/entries/:id/reverse', requireTenant, requirePermission(
 
       for (const l of linesRes.rows) {
         await client.query(
-          `INSERT INTO journal_entry_lines (company_id, entry_id, account_id, description, debit, credit, sort_order)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-          [t.companyId, rev.id, l.account_id, `Estorno: ${l.description ?? ''}`, l.credit, l.debit, l.sort_order]
+          `INSERT INTO journal_entry_lines (company_id, entry_id, account_id, cost_center_id, description, debit, credit, sort_order)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [t.companyId, rev.id, l.account_id, l.cost_center_id ?? null, `Estorno: ${l.description ?? ''}`, l.credit, l.debit, l.sort_order]
         );
       }
 
@@ -620,6 +747,9 @@ router.post('/accounting/assets', requireTenant, requirePermission('contabilidad
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
   const t = req.tenant!;
   const d = parsed.data;
+  if (d.residual_value > d.acquisition_cost) {
+    return res.status(400).json({ error: 'O valor residual não pode exceder o custo de aquisição.' });
+  }
   try {
     const created = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
       const r = await client.query(
@@ -627,6 +757,11 @@ router.post('/accounting/assets', requireTenant, requirePermission('contabilidad
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
         [t.companyId, d.code.toUpperCase(), d.name, d.category, d.acquisition_date, d.acquisition_cost, d.residual_value, d.useful_life_months]
       );
+      await writeAuditLog(client, {
+        companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+        action: 'fixed_asset.create', entityType: 'fixed_assets', entityId: r.rows[0].id,
+        after: r.rows[0], ipPrefix: req.ipPrefix, requestId: req.requestId,
+      });
       return r.rows[0];
     });
     return res.status(201).json(created);
@@ -634,6 +769,47 @@ router.post('/accounting/assets', requireTenant, requirePermission('contabilidad
     if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: 'Código de activo já existe.' });
     return res.status(500).json({ error: 'Erro ao registar activo.' });
   }
+});
+
+router.patch('/accounting/assets/:id', requireTenant, requirePermission('contabilidade', 'can_edit'), async (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id);
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const parsed = updateFixedAssetSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+  const t = req.tenant!;
+  const d = parsed.data;
+
+  const out = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    const cur = await client.query(`SELECT * FROM fixed_assets WHERE id = $1 FOR UPDATE`, [id]);
+    if (!cur.rowCount) return { status: 404, error: 'Activo não encontrado.' };
+    const old = cur.rows[0];
+    if (old.status !== 'active') return { status: 409, error: 'Não é possível editar um activo já vendido ou abatido.' };
+    const nextResidual = d.residual_value !== undefined ? d.residual_value : Number(old.residual_value);
+    if (nextResidual > Number(old.acquisition_cost)) {
+      return { status: 400, error: 'O valor residual não pode exceder o custo de aquisição.' };
+    }
+    const r = await client.query(
+      `UPDATE fixed_assets
+       SET name = $2, category = $3, residual_value = $4, useful_life_months = $5, notes = $6
+       WHERE id = $1 RETURNING *`,
+      [
+        id,
+        d.name ?? old.name,
+        d.category ?? old.category,
+        nextResidual,
+        d.useful_life_months ?? old.useful_life_months,
+        d.notes !== undefined ? d.notes : old.notes,
+      ]
+    );
+    await writeAuditLog(client, {
+      companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+      action: 'fixed_asset.update', entityType: 'fixed_assets', entityId: id,
+      before: old, after: r.rows[0], ipPrefix: req.ipPrefix, requestId: req.requestId,
+    });
+    return { status: 200, asset: r.rows[0] };
+  });
+  if (out.status !== 200) return res.status(out.status).json({ error: out.error });
+  return res.json(out.asset);
 });
 
 router.post('/accounting/assets/depreciate-all', requireTenant, requirePermission('contabilidade', 'can_approve'), async (req: AuthenticatedRequest, res) => {
@@ -721,6 +897,12 @@ router.post('/accounting/assets/:id/depreciate', requireTenant, requirePermissio
         ],
       });
     }
+    await writeAuditLog(client, {
+      companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+      action: 'fixed_asset.depreciate', entityType: 'fixed_assets', entityId: id,
+      after: { monthlyAmount: actualDelta, accumulated_depreciation: newAcc },
+      ipPrefix: req.ipPrefix, requestId: req.requestId,
+    });
     return { status: 200, asset: upd.rows[0], monthlyAmount: actualDelta, autoJournal };
   });
   if (out.status !== 200) return res.status(out.status).json({ error: out.error });
@@ -747,6 +929,13 @@ router.post('/accounting/assets/:id/dispose', requireTenant, requirePermission('
        WHERE id = $1 RETURNING *`,
       [id, d.disposal_type === 'venda' ? 'sold' : 'disposed', d.disposal_date, d.sale_proceeds, calc.gainOrLoss, d.notes ?? null]
     );
+    await writeAuditLog(client, {
+      companyId: t.companyId, actorMembershipId: t.membershipId, actorEmail: t.email,
+      action: 'fixed_asset.dispose', entityType: 'fixed_assets', entityId: id,
+      before: { status: a.status },
+      after: { status: upd.rows[0].status, disposal_type: d.disposal_type, sale_proceeds: d.sale_proceeds, gainOrLoss: calc.gainOrLoss },
+      ipPrefix: req.ipPrefix, requestId: req.requestId,
+    });
     return { status: 200, asset: upd.rows[0], ...calc };
   });
   if (out.status !== 200) return res.status(out.status).json({ error: out.error });

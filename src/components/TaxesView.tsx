@@ -83,6 +83,7 @@ export function TaxesView({
   const [periodKey, setPeriodKey] = useState('');
   const [prepNotes, setPrepNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [atExportMonth, setAtExportMonth] = useState(new Date().toISOString().slice(0, 7));
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [traceItems, setTraceItems] = useState<TraceItem[]>([]);
@@ -230,9 +231,46 @@ export function TaxesView({
 
       <StateBanner
         tone="info"
-        title="Integração externa: Não integrado"
-        message="A submissão electrónica directa à Autoridade Tributária (AT) e ao INSS não está integrada. Exporte o mapa fiscal em CSV/PDF para submissão manual e anexe aqui a guia e o comprovativo."
+        title="Submissão directa à AT e INSS: Actualização futura"
+        message="A submissão automática por API não está disponível nos portais públicos da AT nem do INSS (SISSMO). Exporte abaixo os ficheiros oficiais para carregamento manual em edeclaracao.at.gov.mz / www3.inss.gov.mz e anexe a guia e o comprovativo."
       />
+
+      {(session.permissions?.vendas?.can_export ?? false) && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-slate-900">Exportação mensal e-Declaração AT (Aviso n.º 40/AT/DGI/2025)</p>
+            <p className="text-xs text-slate-600">
+              Para carregamento no portal <span className="font-mono">edeclaracao.at.gov.mz</span> até ao fim do mês seguinte (limite típico 2 MB).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="month"
+              value={atExportMonth}
+              onChange={(e) => setAtExportMonth(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono min-h-[36px]"
+            />
+            {(['xml', 'xlsx', 'csv'] as const).map((fmt) => (
+              <button
+                key={fmt}
+                type="button"
+                onClick={() =>
+                  void downloadProtectedFile(
+                    `/api/sales/export-at-monthly?month=${atExportMonth}&format=${fmt}`,
+                    `eDeclaracao_AT_${atExportMonth}.${fmt}`
+                  )
+                    .then(() => setSuccess(`Ficheiro e-Declaração (${fmt.toUpperCase()}) de ${atExportMonth} descarregado.`))
+                    .catch((err) => setError(err instanceof Error ? err.message : 'Erro ao exportar e-Declaração AT.'))
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 min-h-[36px]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {fmt.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && <StateBanner tone="error" message={error} onDismiss={() => setError(null)} />}
       {success && <StateBanner tone="success" message={success} onDismiss={() => setSuccess(null)} />}
@@ -281,7 +319,7 @@ export function TaxesView({
                     required
                     value={periodKey}
                     onChange={(e) => setPeriodKey(e.target.value)}
-                    placeholder={taxType === 'ISPC' ? '2026-Q1' : taxType === 'IRPC' ? '2026' : '2026-04'}
+                    placeholder={taxType === 'ISPC' ? '2027-Q1' : taxType === 'IRPC' ? '2027' : '2027-01'}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono min-h-[42px]"
                   />
                 </label>
@@ -479,22 +517,39 @@ export function TaxesView({
                       {selected.guide_file_name ?? 'Nenhum ficheiro anexado'}
                     </p>
                   </div>
-                  {canEdit && (
-                    <label className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0">
-                      <FileUp className="w-3.5 h-3.5" />
-                      Anexar
-                      <input
-                        type="file"
-                        accept=".pdf,.png,.jpg,.jpeg,.webp"
-                        className="sr-only"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) void handleUploadAttachment(selected.id, 'guide', file);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                  )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {selected.guide_file_id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadProtectedFile(
+                            `/api/files/${selected.guide_file_id}`,
+                            selected.guide_file_name ?? `guia-${selected.tax_type}-${selected.period_key}.pdf`
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-2 font-medium text-brand-700 border border-brand-200 rounded-lg hover:bg-brand-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Descarregar
+                      </button>
+                    )}
+                    {canEdit && (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0">
+                        <FileUp className="w-3.5 h-3.5" />
+                        Anexar
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg,.webp"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void handleUploadAttachment(selected.id, 'guide', file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
                 </div>
 
                 <div className="border border-slate-200 rounded-lg p-3.5 flex items-center justify-between gap-3">
@@ -506,22 +561,39 @@ export function TaxesView({
                       {selected.receipt_file_name ?? 'Nenhum ficheiro anexado'}
                     </p>
                   </div>
-                  {canEdit && (
-                    <label className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0">
-                      <FileUp className="w-3.5 h-3.5" />
-                      Anexar
-                      <input
-                        type="file"
-                        accept=".pdf,.png,.jpg,.jpeg,.webp"
-                        className="sr-only"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) void handleUploadAttachment(selected.id, 'receipt', file);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                  )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {selected.receipt_file_id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadProtectedFile(
+                            `/api/files/${selected.receipt_file_id}`,
+                            selected.receipt_file_name ?? `comprovativo-${selected.tax_type}-${selected.period_key}.pdf`
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-2 font-medium text-brand-700 border border-brand-200 rounded-lg hover:bg-brand-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Descarregar
+                      </button>
+                    )}
+                    {canEdit && (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0">
+                        <FileUp className="w-3.5 h-3.5" />
+                        Anexar
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg,.webp"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void handleUploadAttachment(selected.id, 'receipt', file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
                 </div>
               </div>
 

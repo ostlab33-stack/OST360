@@ -138,7 +138,7 @@ export function HrLifecycleView({
   const [perf, setPerf] = useState<PerformanceData | null>(null);
   const [perfEmp, setPerfEmp] = useState('');
   const [goalTitle, setGoalTitle] = useState('');
-  const [revPeriod, setRevPeriod] = useState('2026-S1');
+  const [revPeriod, setRevPeriod] = useState(`${new Date().getFullYear()}-S1`);
   const [revScore, setRevScore] = useState('4');
   const [trainTitle, setTrainTitle] = useState('');
   const [trainHours, setTrainHours] = useState('8');
@@ -538,11 +538,16 @@ export function HrLifecycleView({
                         <select
                           value={a.stage}
                           onChange={async (e) => {
-                            await apiRequest(`/api/hr/recruitment/applications/${a.id}`, {
-                              method: 'PATCH',
-                              body: JSON.stringify({ stage: e.target.value }),
-                            });
-                            await loadData();
+                            setError(null);
+                            try {
+                              await apiRequest(`/api/hr/recruitment/applications/${a.id}`, {
+                                method: 'PATCH',
+                                body: JSON.stringify({ stage: e.target.value }),
+                              });
+                              await loadData();
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Erro ao actualizar etapa.');
+                            }
                           }}
                           className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                         >
@@ -572,10 +577,15 @@ export function HrLifecycleView({
                 type="button"
                 disabled={!perfEmp || !goalTitle}
                 onClick={async () => {
-                  await apiRequest('/api/hr/performance/goals', { method: 'POST', body: JSON.stringify({ employeeId: perfEmp, title: goalTitle }) });
-                  setGoalTitle('');
-                  setSuccess('Objectivo registado.');
-                  await loadData();
+                  setError(null);
+                  try {
+                    await apiRequest('/api/hr/performance/goals', { method: 'POST', body: JSON.stringify({ employeeId: perfEmp, title: goalTitle }) });
+                    setGoalTitle('');
+                    setSuccess('Objectivo registado.');
+                    await loadData();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Erro ao registar objectivo.');
+                  }
                 }}
                 className="w-full px-3 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg disabled:opacity-40"
               >
@@ -591,9 +601,14 @@ export function HrLifecycleView({
                 type="button"
                 disabled={!perfEmp}
                 onClick={async () => {
-                  await apiRequest('/api/hr/performance/reviews', { method: 'POST', body: JSON.stringify({ employeeId: perfEmp, periodLabel: revPeriod, score: Number(revScore) }) });
-                  setSuccess('Avaliação registada.');
-                  await loadData();
+                  setError(null);
+                  try {
+                    await apiRequest('/api/hr/performance/reviews', { method: 'POST', body: JSON.stringify({ employeeId: perfEmp, periodLabel: revPeriod, score: Number(revScore) }) });
+                    setSuccess('Avaliação registada.');
+                    await loadData();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Erro ao registar avaliação.');
+                  }
                 }}
                 className="w-full px-3 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg disabled:opacity-40"
               >
@@ -609,13 +624,18 @@ export function HrLifecycleView({
                 type="button"
                 disabled={!perfEmp || !trainTitle}
                 onClick={async () => {
-                  await apiRequest('/api/hr/performance/trainings', {
-                    method: 'POST',
-                    body: JSON.stringify({ employeeId: perfEmp, title: trainTitle, trainingDate: new Date().toISOString().slice(0, 10), hours: Number(trainHours), costMzn: 0 }),
-                  });
-                  setTrainTitle('');
-                  setSuccess('Formação registada.');
-                  await loadData();
+                  setError(null);
+                  try {
+                    await apiRequest('/api/hr/performance/trainings', {
+                      method: 'POST',
+                      body: JSON.stringify({ employeeId: perfEmp, title: trainTitle, trainingDate: new Date().toISOString().slice(0, 10), hours: Number(trainHours), costMzn: 0 }),
+                    });
+                    setTrainTitle('');
+                    setSuccess('Formação registada.');
+                    await loadData();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Erro ao registar formação.');
+                  }
                 }}
                 className="w-full px-3 py-2 text-xs font-semibold text-white bg-brand-700 rounded-lg disabled:opacity-40"
               >
@@ -628,10 +648,15 @@ export function HrLifecycleView({
                 type="button"
                 disabled={!taskTitle}
                 onClick={async () => {
-                  await apiRequest('/api/hr/performance/tasks', { method: 'POST', body: JSON.stringify({ employeeId: perfEmp || undefined, title: taskTitle }) });
-                  setTaskTitle('');
-                  setSuccess('Tarefa criada.');
-                  await loadData();
+                  setError(null);
+                  try {
+                    await apiRequest('/api/hr/performance/tasks', { method: 'POST', body: JSON.stringify({ employeeId: perfEmp || undefined, title: taskTitle }) });
+                    setTaskTitle('');
+                    setSuccess('Tarefa criada.');
+                    await loadData();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Erro ao criar tarefa.');
+                  }
                 }}
                 className="w-full px-3 py-2 text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg disabled:opacity-40"
               >
@@ -669,8 +694,13 @@ export function HrLifecycleView({
                       <button
                         type="button"
                         onClick={async () => {
-                          await apiRequest(`/api/hr/performance/tasks/${tk.id}/done`, { method: 'PATCH' });
-                          await loadData();
+                          setError(null);
+                          try {
+                            await apiRequest(`/api/hr/performance/tasks/${tk.id}/done`, { method: 'PATCH' });
+                            await loadData();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Erro ao concluir tarefa.');
+                          }
                         }}
                         className="text-brand-700 font-semibold"
                       >

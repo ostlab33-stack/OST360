@@ -5,7 +5,6 @@ import multer from 'multer';
 import ExcelJS from 'exceljs';
 import { z } from 'zod';
 import {
-  ATTENDANCE_STATUSES,
   attendanceRecordSchema,
   closeAttendanceMonthSchema,
   employeeCreateSchema,
@@ -26,6 +25,14 @@ import {
   diffDaysFromToday,
 } from '../../shared/mozambiqueLaborEngine.ts';
 import {
+  calculateWorkedAndNightHours,
+  isNonWorkingAttendanceStatus,
+  normalizeAttendanceDate,
+  normalizeAttendanceStatus,
+  normalizeAttendanceTime,
+  parseZktecoAttlog,
+} from '../../shared/attendanceHelpers.ts';
+import {
   evaluateSegregationOfDuties,
   requirePermission,
   requireTenant,
@@ -34,10 +41,6 @@ import {
 import { writeAuditLog } from '../audit.ts';
 import { encryptSensitive } from '../crypto.ts';
 import { withTenantTransaction } from '../db.ts';
-import { parseAttendanceImport } from '../attendanceImport.ts';
-import { buildAttendanceImportWorkbook } from '../attendanceWorkbook.ts';
-import { attendancePayrollEntrySchema } from '../../shared/payrollSchemas.ts';
-import { calculatePayrollRunInTransaction } from './payroll.ts';
 
 const router = Router();
 const uploadSheet = multer({
@@ -63,7 +66,7 @@ const EMPLOYEE_TEMPLATE_COLUMNS = [
   { key: 'email', label: 'E-mail', required: false, format: 'E-mail', example: 'nome@empresa.co.mz', error: 'Informe um e-mail válido.' },
   { key: 'phone', label: 'Telefone', required: false, format: 'Texto', example: '+258840000000', error: 'Formato de telefone inválido.' },
   { key: 'address', label: 'Morada', required: false, format: 'Texto', example: 'Bairro, cidade', error: 'Máximo 250 caracteres.' },
-  { key: 'hire_date', label: 'Data de admissão', required: true, format: 'AAAA-MM-DD', example: '2026-01-15', error: 'Obrigatório no formato AAAA-MM-DD.' },
+  { key: 'hire_date', label: 'Data de admissão', required: true, format: 'AAAA-MM-DD', example: '2027-01-15', error: 'Obrigatório no formato AAAA-MM-DD.' },
   { key: 'department', label: 'Departamento', required: false, format: 'Lista', example: 'Administrativo', error: 'Use um departamento existente.' },
   { key: 'job_title', label: 'Cargo', required: false, format: 'Lista', example: 'Assistente', error: 'Use um cargo existente.' },
   { key: 'base_salary', label: 'Salário base', required: true, format: 'Número >= 0', example: '45000', error: 'Use um número igual ou superior a zero.' },
@@ -1175,9 +1178,6 @@ router.patch('/hr/employees/:id', requireTenant, requirePermission('pessoas', 'c
     if (d.manager_employee_id === id) {
       throw new Error('MANAGER_SELF');
     }
-    if (d.base_salary !== undefined && Number(d.base_salary) !== Number(before.base_salary)) {
-      throw new Error('SALARY_VIA_ATTENDANCE');
-    }
     const hireDate = d.hire_date ?? before.hire_date;
     const isForeign = d.is_foreign ?? before.is_foreign;
     if (isForeign && d.work_permit_expiry && d.work_permit_expiry <= hireDate) {
@@ -1299,6 +1299,14 @@ router.patch('/hr/employees/:id', requireTenant, requirePermission('pessoas', 'c
         );
     const after = r.rows[0];
 
+    if (d.base_salary !== undefined && Number(d.base_salary) !== Number(before.base_salary)) {
+      await client.query(
+        `INSERT INTO employee_history (company_id, employee_id, effective_date, change_type, previous_salary, new_salary, reason, recorded_by_membership_id)
+         VALUES ($1,$2,CURRENT_DATE,'ajuste_salarial',$3,$4,$5,$6)`,
+        [t.companyId, id, before.base_salary, d.base_salary, d.change_reason ?? 'Actualização salarial', t.membershipId]
+      );
+    }
+
     if (d.job_title_id !== undefined && d.job_title_id !== before.job_title_id) {
       await client.query(
         `INSERT INTO employee_history (company_id, employee_id, effective_date, change_type, previous_job_title_id, new_job_title_id, reason, recorded_by_membership_id)
@@ -1346,9 +1354,6 @@ router.patch('/hr/employees/:id', requireTenant, requirePermission('pessoas', 'c
       }
       if (err instanceof Error && err.message === 'WORK_PERMIT_DATE') {
         return res.status(400).json({ error: 'A validade da autorização deve ser posterior à admissão.', fieldErrors: { work_permit_expiry: 'Data inválida.' } });
-      }
-      if (err instanceof Error && err.message === 'SALARY_VIA_ATTENDANCE') {
-        return res.status(400).json({ error: 'Registe as alterações salariais através da Assiduidade.' });
       }
       throw err;
     }
@@ -1479,7 +1484,7 @@ router.get('/hr/attendance', requireTenant, requirePermission('pessoas', 'can_vi
   const scope = buildEmployeeScopeSql(t, 2);
 
   const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    const [records, closure, overtime, payrollEntries, payrollItems] = await Promise.all([
+    const [records, closure, overtime, devicesRes] = await Promise.all([
       client.query(
         `SELECT a.*, e.full_name AS employee_name, e.employee_code
          FROM attendance_records a
@@ -1497,218 +1502,25 @@ router.get('/hr/attendance', requireTenant, requirePermission('pessoas', 'can_vi
          ORDER BY o.work_date DESC`,
         [month, ...scope.params]
       ),
-      client.query(
-        `SELECT a.id, a.employee_id, e.full_name AS employee_name, e.employee_code,
-                a.work_date::text AS work_date, a.entry_type, a.payroll_item_id,
-                i.name AS item_name, i.kind, a.amount, a.notes
-         FROM attendance_payroll_entries a
-         JOIN employees e ON e.id = a.employee_id
-         LEFT JOIN payroll_items i ON i.id = a.payroll_item_id
-         WHERE to_char(a.work_date, 'YYYY-MM') = $1 AND ${scope.clause}
-         ORDER BY a.work_date DESC, e.full_name ASC, a.created_at DESC`,
-        [month, ...scope.params]
-      ),
-      client.query(
-        `SELECT id, name, kind
-         FROM payroll_items
-         WHERE is_active = true
-         ORDER BY kind ASC, name ASC`
+      client.query<{ active_count: number; pending_punches: number }>(
+        `SELECT
+           (SELECT count(*)::int FROM biometric_devices WHERE is_active = true) AS active_count,
+           (SELECT count(*)::int FROM biometric_punches_raw WHERE processed = false) AS pending_punches`
       ),
     ]);
+    const activeDevices = Number(devicesRes.rows[0]?.active_count ?? 0);
+    const pendingPunches = Number(devicesRes.rows[0]?.pending_punches ?? 0);
     return {
       month,
       closed: closure.rowCount ? closure.rows[0] : null,
       records: records.rows,
       overtimeRequests: overtime.rows,
-      payrollEntries: payrollEntries.rows,
-      payrollItems: payrollItems.rows,
-      zktecoStatus: 'Não integrado',
+      activeBiometricDevices: activeDevices,
+      pendingBiometricPunches: pendingPunches,
+      zktecoStatus: activeDevices > 0 ? `Opcional (${activeDevices} terminal/is activo(s))` : 'Opcional (não configurado)',
     };
   });
   return res.json(data);
-});
-
-router.post('/hr/attendance/payroll-entries', requireTenant, requirePermission('pessoas', 'can_create'), async (req: AuthenticatedRequest, res) => {
-  const parsed = attendancePayrollEntrySchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Lançamento salarial inválido.' });
-  const t = req.tenant!;
-  const entry = parsed.data;
-  const employeeScope = buildEmployeeScopeSql(t, 2);
-
-  try {
-    const saved = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [t.companyId, entry.work_date.slice(0, 7)]);
-      const employeeResult = await client.query(
-        `SELECT e.id, e.hire_date::text AS hire_date, e.base_salary
-         FROM employees e
-         WHERE e.id = $1 AND ${employeeScope.clause}
-         FOR UPDATE`,
-        [entry.employee_id, ...employeeScope.params]
-      );
-      const employee = employeeResult.rows[0] as { id: string; hire_date: string; base_salary: string } | undefined;
-      if (!employee) throw new Error('Colaborador não encontrado ou sem acesso.');
-      if (entry.work_date < employee.hire_date.slice(0, 10)) {
-        throw new Error('A data do lançamento não pode ser anterior à admissão.');
-      }
-
-      const closed = await client.query(
-        `SELECT 1 FROM attendance_closures
-         WHERE company_id = $1 AND period_month = $2`,
-        [t.companyId, entry.work_date.slice(0, 7)]
-      );
-      if (closed.rowCount) throw new Error('O período de assiduidade está fechado.');
-
-      let item: { name: string; kind: 'earning' | 'deduction' } | undefined;
-      let previousSalary: number | null = null;
-      if (entry.entry_type === 'rubric') {
-        const itemResult = await client.query(
-          `SELECT name, kind FROM payroll_items
-           WHERE id = $1 AND is_active = true`,
-          [entry.payroll_item_id]
-        );
-        item = itemResult.rows[0];
-        if (!item) throw new Error('A rubrica não existe ou está inactiva.');
-      } else {
-        const latest = await client.query(
-          `SELECT effective_date::text AS effective_date, new_salary
-           FROM employee_history
-           WHERE employee_id = $1 AND change_type = 'ajuste_salarial'
-             AND new_salary IS NOT NULL
-           ORDER BY effective_date DESC, created_at DESC
-           LIMIT 1`,
-          [entry.employee_id]
-        );
-        if (latest.rowCount && entry.work_date <= String(latest.rows[0].effective_date).slice(0, 10)) {
-          throw new Error('Registe a nova alteração salarial depois da última data efectiva.');
-        }
-        previousSalary = Number(latest.rows[0]?.new_salary ?? employee.base_salary);
-        if (previousSalary === entry.amount) {
-          throw new Error('O novo salário base é igual ao salário vigente.');
-        }
-      }
-
-      let salaryHistoryId: string | null = null;
-      if (entry.entry_type === 'base_salary') {
-        const history = await client.query(
-          `INSERT INTO employee_history (
-             company_id, employee_id, effective_date, change_type,
-             previous_salary, new_salary, reason, recorded_by_membership_id
-           ) VALUES ($1,$2,$3,'ajuste_salarial',$4,$5,$6,$7)
-           RETURNING id`,
-          [t.companyId, entry.employee_id, entry.work_date, previousSalary, entry.amount, entry.notes, t.membershipId]
-        );
-        salaryHistoryId = history.rows[0].id;
-      }
-
-      const created = await client.query(
-        `INSERT INTO attendance_payroll_entries (
-           company_id, employee_id, work_date, entry_type, payroll_item_id,
-           salary_history_id, amount, notes, recorded_by_membership_id
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-         RETURNING id, employee_id, work_date::text AS work_date, entry_type,
-                   payroll_item_id, salary_history_id, amount, notes`,
-        [
-          t.companyId,
-          entry.employee_id,
-          entry.work_date,
-          entry.entry_type,
-          entry.payroll_item_id ?? null,
-          salaryHistoryId,
-          entry.amount,
-          entry.notes,
-          t.membershipId,
-        ]
-      );
-      const row = created.rows[0];
-
-      await writeAuditLog(client, {
-        companyId: t.companyId,
-        actorMembershipId: t.membershipId,
-        actorEmail: t.email,
-        action: entry.entry_type === 'base_salary' ? 'attendance.salary_change' : 'attendance.payroll_entry',
-        entityType: 'attendance_payroll_entries',
-        entityId: row.id,
-        after: { ...row, item_name: item?.name ?? null, kind: item?.kind ?? null },
-        reason: entry.notes,
-        ipPrefix: req.ipPrefix,
-        requestId: req.requestId,
-      });
-      return { ...row, item_name: item?.name ?? null, kind: item?.kind ?? null };
-    });
-    return res.status(201).json(saved);
-  } catch (err) {
-    const databaseError = err as { code?: string };
-    if (databaseError.code === '23505') {
-      return res.status(409).json({ error: 'Já existe uma alteração salarial para este colaborador e data efectiva.' });
-    }
-    if (databaseError.code) {
-      return res.status(500).json({ error: 'Erro ao registar lançamento salarial.' });
-    }
-    return res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao registar lançamento salarial.' });
-  }
-});
-
-router.delete('/hr/attendance/payroll-entries/:id', requireTenant, requirePermission('pessoas', 'can_edit'), async (req: AuthenticatedRequest, res) => {
-  const id = req.params.id;
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
-    return res.status(400).json({ error: 'Identificador inválido.' });
-  }
-  const t = req.tenant!;
-
-  try {
-    await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-      const current = await client.query(
-        `SELECT id, company_id, employee_id, work_date::text AS work_date,
-                entry_type, salary_history_id
-         FROM attendance_payroll_entries WHERE id = $1 FOR UPDATE`,
-        [id]
-      );
-      const entry = current.rows[0] as {
-        id: string;
-        company_id: string;
-        employee_id: string;
-        work_date: string;
-        entry_type: 'base_salary' | 'rubric';
-        salary_history_id: string | null;
-      } | undefined;
-      if (!entry) throw new Error('Lançamento salarial não encontrado.');
-      const workDate = String(entry.work_date).slice(0, 10);
-      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [t.companyId, workDate.slice(0, 7)]);
-      if (entry.entry_type === 'base_salary') {
-        const laterSalary = await client.query(
-          `SELECT 1 FROM attendance_payroll_entries
-           WHERE employee_id = $1 AND entry_type = 'base_salary' AND work_date > $2
-           LIMIT 1`,
-          [entry.employee_id, workDate]
-        );
-        if (laterSalary.rowCount) throw new Error('Remova primeiro a alteração salarial mais recente.');
-      }
-      const deleted = await client.query(
-        `DELETE FROM attendance_payroll_entries WHERE id = $1 RETURNING *`,
-        [id]
-      );
-      if (entry.salary_history_id) {
-        await client.query(`DELETE FROM employee_history WHERE id = $1`, [entry.salary_history_id]);
-      }
-      await writeAuditLog(client, {
-        companyId: t.companyId,
-        actorMembershipId: t.membershipId,
-        actorEmail: t.email,
-        action: entry.entry_type === 'base_salary' ? 'attendance.salary_change.delete' : 'attendance.payroll_entry.delete',
-        entityType: 'attendance_payroll_entries',
-        entityId: id,
-        before: deleted.rows[0],
-        ipPrefix: req.ipPrefix,
-        requestId: req.requestId,
-      });
-    });
-    return res.json({ ok: true });
-  } catch (err) {
-    if ((err as { code?: string }).code) {
-      return res.status(500).json({ error: 'Erro ao remover lançamento.' });
-    }
-    return res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao remover lançamento.' });
-  }
 });
 
 router.post('/hr/attendance', requireTenant, requirePermission('pessoas', 'can_create'), async (req: AuthenticatedRequest, res) => {
@@ -1719,12 +1531,44 @@ router.post('/hr/attendance', requireTenant, requirePermission('pessoas', 'can_c
 
   try {
     const saved = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const empCheck = await client.query(`SELECT id FROM employees WHERE id = $1`, [d.employee_id]);
+      if (!empCheck.rowCount) {
+        throw new Error('Colaborador não encontrado nesta empresa.');
+      }
+
       const existingRes = await client.query(
         `SELECT * FROM attendance_records WHERE employee_id = $1 AND work_date = $2`,
         [d.employee_id, d.work_date]
       );
       if (existingRes.rowCount && !d.correction_reason?.trim()) {
         throw new Error('Para corrigir um registo existente é obrigatório indicar a justificação.');
+      }
+
+      let breakMinutes = 0;
+      if (d.shift_id) {
+        const shiftRes = await client.query<{ break_minutes: number }>(
+          `SELECT break_minutes FROM work_shifts WHERE id = $1`,
+          [d.shift_id]
+        );
+        breakMinutes = Number(shiftRes.rows[0]?.break_minutes ?? 0);
+      }
+
+      let workedHours = d.worked_hours;
+      let nightHours = d.night_hours;
+      if (isNonWorkingAttendanceStatus(d.status)) {
+        workedHours = 0;
+        nightHours = 0;
+      } else if (d.check_in && d.check_out) {
+        const auto = calculateWorkedAndNightHours(d.check_in, d.check_out, breakMinutes);
+        if (auto) {
+          // Usa o cálculo automático quando o utilizador deixou os valores por omissão ou zero
+          if (req.body?.auto_calc_hours === true || req.body?.worked_hours === undefined || req.body?.worked_hours === null || req.body?.worked_hours === '') {
+            workedHours = auto.workedHours;
+          }
+          if (req.body?.auto_calc_hours === true || req.body?.night_hours === undefined || req.body?.night_hours === null || req.body?.night_hours === '' || Number(d.night_hours) === 0) {
+            nightHours = auto.nightHours;
+          }
+        }
       }
 
       const r = await client.query(
@@ -1740,8 +1584,10 @@ router.post('/hr/attendance', requireTenant, requirePermission('pessoas', 'can_c
           late_minutes = EXCLUDED.late_minutes,
           worked_hours = EXCLUDED.worked_hours,
           night_hours = EXCLUDED.night_hours,
+          source = 'manual',
           notes = EXCLUDED.notes,
           correction_reason = EXCLUDED.correction_reason,
+          recorded_by_membership_id = EXCLUDED.recorded_by_membership_id,
           updated_at = now()
         RETURNING *`,
         [
@@ -1753,8 +1599,8 @@ router.post('/hr/attendance', requireTenant, requirePermission('pessoas', 'can_c
           d.check_out || null,
           d.status,
           d.late_minutes,
-          d.worked_hours,
-          d.night_hours,
+          workedHours,
+          nightHours,
           d.notes ?? null,
           d.correction_reason ?? null,
           t.membershipId,
@@ -1782,258 +1628,429 @@ router.post('/hr/attendance', requireTenant, requirePermission('pessoas', 'can_c
   }
 });
 
-router.get('/hr/attendance/import-template', requireTenant, requirePermission('pessoas', 'can_view'), async (req: AuthenticatedRequest, res) => {
-  const t = req.tenant!;
-  const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-    const employeeScope = buildEmployeeScopeSql(t, 2);
-    const [company, employees] = await Promise.all([
-      client.query(`SELECT name FROM companies WHERE id = $1`, [t.companyId]),
-      client.query(
-        `SELECT e.employee_code, e.full_name, d.name AS department_name
-         FROM employees e
-         LEFT JOIN departments d ON d.id = e.department_id
-         WHERE e.status = 'active' AND ${employeeScope.clause}
-         ORDER BY e.full_name`,
-        employeeScope.params
-      ),
-    ]);
-    return {
-      companyName: String(company.rows[0]?.name ?? 'Empresa'),
-      employees: employees.rows.map((row) => ({
-        employee_code: String(row.employee_code),
-        full_name: String(row.full_name),
-        department_name: row.department_name ? String(row.department_name) : null,
-      })),
-    };
-  });
-  const buffer = await buildAttendanceImportWorkbook(data.companyName, data.employees);
-  const safeName = data.companyName
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .toLowerCase() || 'empresa';
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', `attachment; filename="modelo-assiduidade-${safeName}.xlsx"`);
-  return res.send(buffer);
+// Modelo Excel (.xlsx) oficial de importação de assiduidade
+router.get('/hr/attendance/import-template', requireTenant, requirePermission('pessoas', 'can_view'), async (_req: AuthenticatedRequest, res) => {
+  try {
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'OST Business360';
+    wb.created = new Date();
+
+    const ws = wb.addWorksheet('Assiduidade');
+    ws.columns = [
+      { header: 'Código Colaborador *', key: 'employee_code', width: 22 },
+      { header: 'Data (AAAA-MM-DD) *', key: 'work_date', width: 20 },
+      { header: 'Estado *', key: 'status', width: 22 },
+      { header: 'Entrada (HH:mm)', key: 'check_in', width: 16 },
+      { header: 'Saída (HH:mm)', key: 'check_out', width: 16 },
+      { header: 'Horas Trabalhadas', key: 'worked_hours', width: 18 },
+      { header: 'Horas Nocturnas (20h-06h)', key: 'night_hours', width: 24 },
+      { header: 'Atraso (min)', key: 'late_minutes', width: 14 },
+      { header: 'Notas', key: 'notes', width: 32 },
+    ];
+    const headerRow = ws.getRow(1);
+    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+    headerRow.alignment = { vertical: 'middle', horizontal: 'left' };
+    headerRow.height = 24;
+
+    ws.addRow({
+      employee_code: 'COL-001',
+      work_date: '2027-01-04',
+      status: 'presente',
+      check_in: '08:00',
+      check_out: '17:00',
+      worked_hours: 8,
+      night_hours: 0,
+      late_minutes: 0,
+      notes: 'Exemplo diurno (apague antes de importar)',
+    });
+    ws.addRow({
+      employee_code: 'COL-002',
+      work_date: '2027-01-04',
+      status: 'falta_injustificada',
+      check_in: '',
+      check_out: '',
+      worked_hours: 0,
+      night_hours: 0,
+      late_minutes: 0,
+      notes: 'Exemplo falta injustificada (desconta no salário)',
+    });
+
+    const info = wb.addWorksheet('Instrucoes');
+    info.columns = [
+      { header: 'Campo', key: 'field', width: 28 },
+      { header: 'Regras e valores permitidos', key: 'rule', width: 72 },
+    ];
+    info.getRow(1).font = { bold: true };
+    info.addRow({ field: 'Código Colaborador', rule: 'Obrigatório. Código do colaborador (ou PIN biométrico associado). Deve existir na empresa.' });
+    info.addRow({ field: 'Data', rule: 'Obrigatório. Formato AAAA-MM-DD (também aceita DD/MM/AAAA ou células de data Excel).' });
+    info.addRow({ field: 'Estado', rule: 'Valores: presente, falta_justificada, falta_injustificada, atraso, ferias, licenca, feriado, folga.' });
+    info.addRow({ field: 'Entrada / Saída', rule: 'Formato HH:mm. Se preenchidos e Horas Trabalhadas/Nocturnas estiverem vazias, são calculadas automaticamente.' });
+    info.addRow({ field: 'Horas Nocturnas', rule: 'Período 20h00–06h00 (Lei n.º 13/2023). Pago com acréscimo de +25% no processamento salarial.' });
+    info.addRow({ field: 'Impacto nos Salários', rule: 'Faltas injustificadas descontam 1/30 do salário base por dia. Horas nocturnas somam +25% ao valor/hora.' });
+
+    const buffer = await wb.xlsx.writeBuffer();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="modelo_assiduidade_ost.xlsx"');
+    return res.send(Buffer.from(buffer));
+  } catch {
+    return res.status(500).json({ error: 'Não foi possível gerar o modelo Excel de assiduidade.' });
+  }
 });
 
-// Importação de assiduidade em Excel/CSV com pré-visualização antes de gravar.
+interface ParsedAttendanceRow {
+  rowNumber: number;
+  employee_id: string;
+  employee_code: string;
+  employee_name: string;
+  work_date: string;
+  status: string;
+  check_in: string | null;
+  check_out: string | null;
+  worked_hours: number;
+  night_hours: number;
+  late_minutes: number;
+  notes: string | null;
+  source: 'excel_import' | 'zkteco_file';
+  will_update: boolean;
+}
+
+function parseOptionalNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+  const normalized = String(raw).trim().replace(',', '.');
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : null;
+}
+
+// Pré-visualização real de importação Excel/CSV ou ficheiro ATTLOG exportado de ZKTeco
 router.post('/hr/attendance/import-preview', requireTenant, requirePermission('pessoas', 'can_create'), uploadSheet.single('file'), async (req: AuthenticatedRequest, res) => {
   const file = req.file;
-  if (!file) return res.status(400).json({ error: 'Envie um ficheiro Excel (.xlsx) ou CSV.' });
+  if (!file) return res.status(400).json({ error: 'Envie um ficheiro Excel (.xlsx), CSV (.csv) ou registo ZKTeco (.dat/.txt).' });
+  const t = req.tenant!;
+
   try {
-    const selectedMonth = typeof req.query.month === 'string' ? req.query.month : '';
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth)) {
-      return res.status(400).json({ error: 'Selecione um mês válido antes de importar.' });
-    }
-    const preview = await parseAttendanceImport(file.originalname, file.buffer, selectedMonth);
-    if (preview.validRows.length > 5000) {
-      return res.status(400).json({ error: 'A importação está limitada a 5.000 registos por mês.' });
-    }
+    const lowerName = file.originalname.toLowerCase();
+    const isZktecoDat = lowerName.endsWith('.dat') || lowerName.endsWith('.txt');
 
-    const t = req.tenant!;
-    const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-      const codes = [...new Set(preview.validRows.map((row) => row.employee_code.toUpperCase()))];
-      const names = [...new Set(preview.validRows.flatMap((row) => row.employee_name ? [row.employee_name.trim().toLowerCase()] : []))];
-      const employeeScope = buildEmployeeScopeSql(t, 3);
-      const employees = codes.length || names.length
-        ? await client.query(
-          `SELECT e.id, e.employee_code, e.full_name
-           FROM employees e
-           WHERE (upper(e.employee_code) = ANY($1::text[]) OR lower(btrim(e.full_name)) = ANY($2::text[]))
-             AND ${employeeScope.clause}`,
-          [codes, names, ...employeeScope.params]
-        )
-        : { rows: [] as Array<{ id: string; employee_code: string; full_name: string }> };
-      const employeeByCode = new Map(
-        employees.rows.map((employee) => [String(employee.employee_code).toUpperCase(), employee])
-      );
-      const employeesByName = new Map<string, typeof employees.rows>();
-      for (const employee of employees.rows) {
-        const key = String(employee.full_name).trim().toLowerCase();
-        employeesByName.set(key, [...(employeesByName.get(key) ?? []), employee]);
+    // Extrair linhas brutas normalizadas
+    const rawInputs: Array<{
+      rowNumber: number;
+      code: string;
+      date: string | null;
+      statusRaw: unknown;
+      checkInRaw: unknown;
+      checkOutRaw: unknown;
+      workedHoursRaw: unknown;
+      nightHoursRaw: unknown;
+      lateMinutesRaw: unknown;
+      notesRaw: unknown;
+      source: 'excel_import' | 'zkteco_file';
+    }> = [];
+
+    if (isZktecoDat) {
+      const punches = parseZktecoAttlog(file.buffer.toString('utf8'));
+      if (punches.length === 0) {
+        return res.status(400).json({ error: 'Ficheiro ZKTeco sem picagens válidas (formato esperado: PIN [tab] AAAA-MM-DD HH:mm:ss).' });
       }
-      const errors = [...preview.errors];
-      const matchedRows = preview.validRows.flatMap((row) => {
-        const byCode = employeeByCode.get(row.employee_code.toUpperCase());
-        const nameMatches = row.employee_name ? employeesByName.get(row.employee_name.trim().toLowerCase()) ?? [] : [];
-        const employee = byCode ?? (nameMatches.length === 1 ? nameMatches[0] : undefined);
-        if (!employee) {
-          const label = row.employee_code || row.employee_name || 'sem identificação';
-          errors.push({
-            rowNumber: row.rowNumber,
-            message: nameMatches.length > 1
-              ? `O nome "${label}" corresponde a mais de um colaborador; use o modelo actualizado com códigos da empresa.`
-              : `Colaborador "${label}" não encontrado ou sem acesso.`,
-          });
-          return [];
+      // Agrupar por PIN + Data (primeira entrada, última saída)
+      const grouped = new Map<string, { code: string; date: string; times: string[]; rowNumber: number }>();
+      punches.forEach((p, idx) => {
+        const key = `${p.devicePin}|${p.workDate}`;
+        const existing = grouped.get(key);
+        if (existing) {
+          existing.times.push(p.timeHhMm);
+        } else {
+          grouped.set(key, { code: p.devicePin, date: p.workDate, times: [p.timeHhMm], rowNumber: idx + 1 });
         }
-        return [{ ...row, employee_code: String(employee.employee_code), employee_id: String(employee.id) }];
       });
-
-      if (matchedRows.length) {
-        const existing = await client.query(
-          `SELECT a.employee_id, a.work_date::text AS work_date
-           FROM attendance_records a
-           JOIN unnest($1::uuid[], $2::date[]) AS incoming(employee_id, work_date)
-             ON a.employee_id = incoming.employee_id AND a.work_date = incoming.work_date`,
-          [matchedRows.map((row) => row.employee_id), matchedRows.map((row) => row.work_date)]
-        );
-        const existingKeys = new Set(existing.rows.map((row) => `${row.employee_id}:${String(row.work_date).slice(0, 10)}`));
-        for (const row of matchedRows) {
-          if (existingKeys.has(`${row.employee_id}:${row.work_date}`)) {
-            errors.push({ rowNumber: row.rowNumber, message: 'Já existe uma marcação para este colaborador e data. Use a correcção manual.' });
-          }
+      for (const g of grouped.values()) {
+        g.times.sort();
+        rawInputs.push({
+          rowNumber: g.rowNumber,
+          code: g.code,
+          date: g.date,
+          statusRaw: 'presente',
+          checkInRaw: g.times[0],
+          checkOutRaw: g.times.length > 1 ? g.times[g.times.length - 1] : null,
+          workedHoursRaw: null,
+          nightHoursRaw: null,
+          lateMinutesRaw: 0,
+          notesRaw: 'Importado de ficheiro ZKTeco',
+          source: 'zkteco_file',
+        });
+      }
+    } else {
+      const wb = new ExcelJS.Workbook();
+      if (lowerName.endsWith('.csv')) {
+        const ws = wb.addWorksheet('Assiduidade');
+        const text = file.buffer.toString('utf8').replace(/^\uFEFF/, '');
+        const lines = text.split(/\r?\n/).filter((l) => l.trim());
+        const delimiter = lines[0]?.includes(';') ? ';' : lines[0]?.includes('\t') ? '\t' : ',';
+        for (const line of lines) {
+          ws.addRow(line.split(delimiter).map((c) => c.trim().replace(/^"|"$/g, '')));
         }
+      } else {
+        await wb.xlsx.load(file.buffer as unknown as ArrayBuffer);
+      }
+      const ws = wb.worksheets[0];
+      if (!ws) return res.status(400).json({ error: 'Ficheiro sem folhas.' });
 
-        const months = [...new Set(matchedRows.map((row) => row.work_date.slice(0, 7)))];
-        const closed = await client.query(
-          `SELECT period_month FROM attendance_closures WHERE period_month = ANY($1::text[])`,
-          [months]
-        );
-        const closedMonths = new Set(closed.rows.map((row) => String(row.period_month)));
-        for (const row of matchedRows) {
-          if (closedMonths.has(row.work_date.slice(0, 7))) {
-            errors.push({ rowNumber: row.rowNumber, message: `O período ${row.work_date.slice(0, 7)} está fechado.` });
-          }
+      ws.eachRow((row, n) => {
+        if (n === 1) {
+          // Saltar cabeçalho se primeira célula não parecer código + data válida na col B
+          const secondDate = normalizeAttendanceDate(row.getCell(2).value);
+          if (!secondDate) return;
         }
+        const code = String(row.getCell(1).value ?? '').trim();
+        const dateVal = row.getCell(2).value;
+        if (!code && (dateVal === null || dateVal === undefined || String(dateVal).trim() === '')) return;
+        rawInputs.push({
+          rowNumber: n,
+          code,
+          date: normalizeAttendanceDate(dateVal),
+          statusRaw: row.getCell(3).value,
+          checkInRaw: row.getCell(4).value,
+          checkOutRaw: row.getCell(5).value,
+          workedHoursRaw: row.getCell(6).value,
+          nightHoursRaw: row.getCell(7).value,
+          lateMinutesRaw: row.getCell(8).value,
+          notesRaw: row.getCell(9).value,
+          source: 'excel_import',
+        });
+      });
+    }
+
+    if (rawInputs.length === 0) {
+      return res.status(400).json({ error: 'O ficheiro não contém linhas de dados para importar.' });
+    }
+    if (rawInputs.length > 5000) {
+      return res.status(400).json({ error: 'Limite máximo de 5.000 registos por importação.' });
+    }
+
+    const preview = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const [empRes, closuresRes, existingRes] = await Promise.all([
+        client.query<{ id: string; employee_code: string; full_name: string; biometric_pin: string | null }>(
+          `SELECT id, employee_code, full_name, biometric_pin FROM employees`
+        ),
+        client.query<{ period_month: string }>(`SELECT period_month FROM attendance_closures`),
+        client.query<{ employee_id: string; work_date: string }>(
+          `SELECT employee_id, work_date::text AS work_date FROM attendance_records`
+        ),
+      ]);
+
+      const byCode = new Map<string, { id: string; code: string; name: string }>();
+      const byPin = new Map<string, { id: string; code: string; name: string }>();
+      for (const e of empRes.rows) {
+        const entry = { id: e.id, code: e.employee_code, name: e.full_name };
+        byCode.set(e.employee_code.trim().toLowerCase(), entry);
+        if (e.biometric_pin) byPin.set(e.biometric_pin.trim().toLowerCase(), entry);
       }
 
-      const invalidRows = new Set(errors.map((error) => error.rowNumber));
+      const closedMonths = new Set(closuresRes.rows.map((c) => c.period_month));
+      const existingKeys = new Set(existingRes.rows.map((r) => `${r.employee_id}|${r.work_date}`));
+
+      const validRows: ParsedAttendanceRow[] = [];
+      const errors: Array<{ rowNumber: number; message: string }> = [];
+
+      for (const item of rawInputs) {
+        if (!item.code) {
+          errors.push({ rowNumber: item.rowNumber, message: 'Código do colaborador em falta.' });
+          continue;
+        }
+        const emp = byCode.get(item.code.toLowerCase()) ?? byPin.get(item.code.toLowerCase());
+        if (!emp) {
+          errors.push({ rowNumber: item.rowNumber, message: `Colaborador "${item.code}" não encontrado na empresa.` });
+          continue;
+        }
+        if (!item.date) {
+          errors.push({ rowNumber: item.rowNumber, message: 'Data inválida (use AAAA-MM-DD ou DD/MM/AAAA).' });
+          continue;
+        }
+        if (closedMonths.has(item.date.slice(0, 7))) {
+          errors.push({ rowNumber: item.rowNumber, message: `O período ${item.date.slice(0, 7)} já está fechado e imutável.` });
+          continue;
+        }
+        const status = normalizeAttendanceStatus(item.statusRaw);
+        if (!status) {
+          errors.push({ rowNumber: item.rowNumber, message: `Estado inválido "${String(item.statusRaw ?? '')}".` });
+          continue;
+        }
+
+        const checkIn = normalizeAttendanceTime(item.checkInRaw);
+        const checkOut = normalizeAttendanceTime(item.checkOutRaw);
+        const manualWorked = parseOptionalNumber(item.workedHoursRaw);
+        const manualNight = parseOptionalNumber(item.nightHoursRaw);
+        const lateRaw = parseOptionalNumber(item.lateMinutesRaw);
+        const lateMinutes = lateRaw !== null ? Math.max(0, Math.min(600, Math.round(lateRaw))) : 0;
+
+        let workedHours = 0;
+        let nightHours = 0;
+        if (!isNonWorkingAttendanceStatus(status)) {
+          const auto = checkIn && checkOut ? calculateWorkedAndNightHours(checkIn, checkOut) : null;
+          workedHours = manualWorked !== null ? Math.max(0, Math.min(24, manualWorked)) : auto?.workedHours ?? 8;
+          nightHours = manualNight !== null ? Math.max(0, Math.min(24, manualNight)) : auto?.nightHours ?? 0;
+        }
+
+        const notes = item.notesRaw !== null && item.notesRaw !== undefined && String(item.notesRaw).trim()
+          ? String(item.notesRaw).trim().slice(0, 300)
+          : null;
+
+        validRows.push({
+          rowNumber: item.rowNumber,
+          employee_id: emp.id,
+          employee_code: emp.code,
+          employee_name: emp.name,
+          work_date: item.date,
+          status,
+          check_in: checkIn,
+          check_out: checkOut,
+          worked_hours: workedHours,
+          night_hours: nightHours,
+          late_minutes: lateMinutes,
+          notes,
+          source: item.source,
+          will_update: existingKeys.has(`${emp.id}|${item.date}`),
+        });
+      }
+
       return {
+        validRows,
         errors,
-        validRows: matchedRows
-          .filter((row) => !invalidRows.has(row.rowNumber))
-          .map(({ employee_id: _employeeId, ...row }) => row),
+        source: isZktecoDat ? 'zkteco_file' : 'excel_import',
       };
     });
-    return res.json(data);
-  } catch (err) {
-    return res.status(400).json({ error: err instanceof Error ? err.message : 'Não foi possível ler o ficheiro de assiduidade.' });
+
+    return res.json(preview);
+  } catch {
+    return res.status(400).json({ error: 'Não foi possível ler o ficheiro de assiduidade.' });
   }
 });
 
 const attendanceImportCommitSchema = z.object({
-  rows: z.array(z.object({
-    rowNumber: z.number().int().positive(),
-    employee_code: z.string().trim().min(1).max(24),
-    work_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-    status: z.enum(ATTENDANCE_STATUSES),
-    check_in: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-    check_out: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-    worked_hours: z.number().min(0).max(24).optional(),
-    notes: z.string().max(300).optional(),
-  })).min(1).max(5000),
-}).superRefine((value, context) => {
-  value.rows.forEach((row, index) => {
-    const parsedDate = new Date(`${row.work_date}T00:00:00.000Z`);
-    if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== row.work_date) {
-      context.addIssue({
-        code: 'custom',
-        path: ['rows', index, 'work_date'],
-        message: 'A data da marcação não é válida.',
-      });
-    }
-  });
+  source: z.enum(['excel_import', 'zkteco_file']).default('excel_import'),
+  rows: z.array(
+    z.object({
+      employee_id: z.string().uuid(),
+      work_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      status: z.enum([
+        'presente',
+        'falta_justificada',
+        'falta_injustificada',
+        'atraso',
+        'ferias',
+        'licenca',
+        'feriado',
+        'folga',
+      ]),
+      check_in: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+      check_out: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+      worked_hours: z.number().min(0).max(24),
+      night_hours: z.number().min(0).max(24).default(0),
+      late_minutes: z.number().int().min(0).max(600).default(0),
+      notes: z.string().trim().max(300).nullable().optional(),
+    })
+  ).min(1).max(5000),
+  correction_reason: z.string().trim().max(300).optional().nullable(),
 });
 
+// Gravar em lote as linhas pré-visualizadas de Excel/CSV/ZKTeco em attendance_records
 router.post('/hr/attendance/import-commit', requireTenant, requirePermission('pessoas', 'can_create'), async (req: AuthenticatedRequest, res) => {
   const parsed = attendanceImportCommitSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados de importação inválidos.' });
-  const t = req.tenant!;
-  const rows = parsed.data.rows;
-  const duplicateRows = new Set<string>();
-  for (const row of rows) {
-    const key = `${row.employee_code.toUpperCase()}:${row.work_date}`;
-    if (duplicateRows.has(key)) return res.status(400).json({ error: `O ficheiro contém mais de uma marcação para ${row.employee_code} em ${row.work_date}.` });
-    duplicateRows.add(key);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos para importação.' });
   }
+  const t = req.tenant!;
+  const { rows, source, correction_reason } = parsed.data;
 
   try {
-    const result = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-      const codes = [...new Set(rows.map((row) => row.employee_code.toUpperCase()))];
-      const employeeScope = buildEmployeeScopeSql(t, 2);
-      const employees = await client.query(
-        `SELECT e.id, e.employee_code
-         FROM employees e
-         WHERE upper(e.employee_code) = ANY($1::text[]) AND ${employeeScope.clause}`,
-        [codes, ...employeeScope.params]
-      );
-      const employeeByCode = new Map(
-        employees.rows.map((employee) => [String(employee.employee_code).toUpperCase(), String(employee.id)])
-      );
-      if (rows.some((row) => !employeeByCode.has(row.employee_code.toUpperCase()))) {
-        return { status: 400 as const, error: 'Um ou mais colaboradores não existem ou não estão disponíveis para este utilizador. Gere uma nova pré-visualização.' };
-      }
+    const summary = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const closuresRes = await client.query<{ period_month: string }>(`SELECT period_month FROM attendance_closures`);
+      const closedMonths = new Set(closuresRes.rows.map((c) => c.period_month));
 
-      const employeeIds = rows.map((row) => employeeByCode.get(row.employee_code.toUpperCase())!);
-      const existing = await client.query(
-        `SELECT a.employee_id, a.work_date::text AS work_date
-         FROM attendance_records a
-         JOIN unnest($1::uuid[], $2::date[]) AS incoming(employee_id, work_date)
-           ON a.employee_id = incoming.employee_id AND a.work_date = incoming.work_date`,
-        [employeeIds, rows.map((row) => row.work_date)]
-      );
-      if (existing.rowCount) {
-        return { status: 409 as const, error: 'Uma ou mais marcações já existem. Nenhuma linha foi importada; reveja a pré-visualização.' };
-      }
+      let importedCount = 0;
+      let updatedCount = 0;
+      let skippedClosedCount = 0;
+      const errors: Array<{ work_date: string; message: string }> = [];
 
-      const months = [...new Set(rows.map((row) => row.work_date.slice(0, 7)))];
-      const closed = await client.query(
-        `SELECT period_month FROM attendance_closures WHERE period_month = ANY($1::text[])`,
-        [months]
-      );
-      if (closed.rowCount) {
-        return { status: 409 as const, error: `Período fechado: ${closed.rows.map((row) => row.period_month).join(', ')}. Nenhuma linha foi importada.` };
-      }
+      for (const row of rows) {
+        const ym = row.work_date.slice(0, 7);
+        if (closedMonths.has(ym)) {
+          skippedClosedCount += 1;
+          errors.push({ work_date: row.work_date, message: `Período ${ym} fechado e imutável.` });
+          continue;
+        }
 
-      const saved = [];
-      for (let index = 0; index < rows.length; index += 1) {
-        const row = rows[index];
-        const employeeId = employeeIds[index];
-        const workedHours = row.worked_hours ?? (['presente', 'atraso', 'trabalho_externo'].includes(row.status) ? 8 : 0);
-        const inserted = await client.query(
+        const empCheck = await client.query(`SELECT 1 FROM employees WHERE id = $1`, [row.employee_id]);
+        if (!empCheck.rowCount) {
+          errors.push({ work_date: row.work_date, message: 'Colaborador não encontrado nesta empresa.' });
+          continue;
+        }
+
+        const existingRes = await client.query(
+          `SELECT id FROM attendance_records WHERE employee_id = $1 AND work_date = $2::date`,
+          [row.employee_id, row.work_date]
+        );
+        const isUpdate = Boolean(existingRes.rowCount && existingRes.rowCount > 0);
+        const workedHours = isNonWorkingAttendanceStatus(row.status) ? 0 : row.worked_hours;
+        const nightHours = isNonWorkingAttendanceStatus(row.status) ? 0 : row.night_hours;
+
+        await client.query(
           `INSERT INTO attendance_records (
-             company_id, employee_id, work_date, check_in, check_out, status,
-             worked_hours, source, notes, recorded_by_membership_id
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,'excel_import',$8,$9)
-           RETURNING id, work_date, status`,
+            company_id, employee_id, work_date, check_in, check_out, status,
+            late_minutes, worked_hours, night_hours, source, notes, correction_reason, recorded_by_membership_id
+          ) VALUES ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+          ON CONFLICT (company_id, employee_id, work_date) DO UPDATE SET
+            check_in = EXCLUDED.check_in,
+            check_out = EXCLUDED.check_out,
+            status = EXCLUDED.status,
+            late_minutes = EXCLUDED.late_minutes,
+            worked_hours = EXCLUDED.worked_hours,
+            night_hours = EXCLUDED.night_hours,
+            source = EXCLUDED.source,
+            notes = COALESCE(EXCLUDED.notes, attendance_records.notes),
+            correction_reason = COALESCE(EXCLUDED.correction_reason, attendance_records.correction_reason),
+            recorded_by_membership_id = EXCLUDED.recorded_by_membership_id,
+            updated_at = now()`,
           [
             t.companyId,
-            employeeId,
+            row.employee_id,
             row.work_date,
             row.check_in ?? null,
             row.check_out ?? null,
             row.status,
+            row.late_minutes,
             workedHours,
+            nightHours,
+            source,
             row.notes ?? null,
+            isUpdate ? (correction_reason?.trim() || 'Actualizado via importação Excel/CSV') : null,
             t.membershipId,
           ]
         );
-        const record = inserted.rows[0];
-        await writeAuditLog(client, {
-          companyId: t.companyId,
-          actorMembershipId: t.membershipId,
-          actorEmail: t.email,
-          action: 'attendance.import',
-          entityType: 'attendance_records',
-          entityId: record.id,
-          after: record,
-          requestId: req.requestId,
-          ipPrefix: req.ipPrefix,
-        });
-        saved.push(record);
+
+        if (isUpdate) updatedCount += 1;
+        else importedCount += 1;
       }
-      return { status: 201 as const, imported: saved.length };
+
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: 'attendance.bulk_import',
+        entityType: 'attendance_records',
+        entityId: null,
+        after: { source, importedCount, updatedCount, skippedClosedCount, totalSubmitted: rows.length },
+        reason: correction_reason ?? null,
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+
+      return { importedCount, updatedCount, skippedClosedCount, errors };
     });
-    if (result.status !== 201) return res.status(result.status).json({ error: result.error });
-    return res.status(201).json({ imported: result.imported });
+
+    return res.status(200).json(summary);
   } catch (err) {
-    if ((err as { code?: string }).code === '23505') {
-      return res.status(409).json({ error: 'Uma marcação já foi registada por outro utilizador. Nenhuma linha foi importada.' });
-    }
-    return res.status(500).json({ error: 'Erro ao importar marcações de assiduidade.' });
+    return res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao gravar assiduidade importada.' });
   }
 });
 
@@ -2140,7 +2157,6 @@ router.post('/hr/attendance/close-month', requireTenant, requirePermission('pess
 
   try {
     const closed = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
-      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [t.companyId, period_month]);
       const statsRes = await client.query(
         `SELECT
            count(*)::int AS total_records,
@@ -2169,65 +2185,12 @@ router.post('/hr/attendance/close-month', requireTenant, requirePermission('pess
         ipPrefix: req.ipPrefix,
         requestId: req.requestId,
       });
-      let runResult = await client.query(
-        `SELECT id, status FROM payroll_runs
-         WHERE company_id = $1 AND period_month = $2 AND run_type = 'regular'
-         FOR UPDATE`,
-        [t.companyId, period_month]
-      );
-      if (!runResult.rowCount) {
-        runResult = await client.query(
-          `INSERT INTO payroll_runs (
-             company_id, period_month, run_type, status, notes, created_by_membership_id
-           ) VALUES ($1,$2,'regular','draft',$3,$4)
-           ON CONFLICT (company_id, period_month) WHERE run_type = 'regular' DO NOTHING
-           RETURNING id, status`,
-          [t.companyId, period_month, `Criada automaticamente ao fechar Assiduidade ${period_month}.`, t.membershipId]
-        );
-        if (!runResult.rowCount) {
-          runResult = await client.query(
-            `SELECT id, status FROM payroll_runs
-             WHERE company_id = $1 AND period_month = $2 AND run_type = 'regular'
-             FOR UPDATE`,
-            [t.companyId, period_month]
-          );
-        } else {
-          await writeAuditLog(client, {
-            companyId: t.companyId,
-            actorMembershipId: t.membershipId,
-            actorEmail: t.email,
-            action: 'payroll_run.create_from_attendance',
-            entityType: 'payroll_runs',
-            entityId: runResult.rows[0].id,
-            after: runResult.rows[0],
-            ipPrefix: req.ipPrefix,
-            requestId: req.requestId,
-          });
-        }
-      }
-
-      const currentRun = runResult.rows[0] as { id: string; status: string } | undefined;
-      if (!currentRun) throw new Error('Não foi possível criar ou localizar o processamento salarial.');
-      let payrollCalculated = false;
-      if (['draft', 'calculated'].includes(currentRun.status)) {
-        const calculation = await calculatePayrollRunInTransaction(
-          client,
-          currentRun.id,
-          t,
-          req
-        );
-        if (calculation.status !== 200) {
-          throw new Error(calculation.error ?? 'Não foi possível calcular automaticamente os salários.');
-        }
-        payrollCalculated = true;
-      }
-      return { ...r.rows[0], payrollCalculated };
+      return r.rows[0];
     });
     return res.status(201).json(closed);
   } catch (err: unknown) {
     if ((err as { code?: string }).code === '23505') return res.status(409).json({ error: `O mês ${period_month} já se encontra fechado.` });
-    if ((err as { code?: string }).code) return res.status(500).json({ error: 'Erro ao fechar assiduidade e calcular os salários.' });
-    return res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao fechar assiduidade.' });
+    return res.status(500).json({ error: 'Erro ao fechar assiduidade.' });
   }
 });
 

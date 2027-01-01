@@ -104,6 +104,41 @@ export const ACCOUNTING_MAPPING_DEFINITIONS = [
     expectedClass: 'ativo',
     group: 'Activos Fixos',
   },
+  {
+    key: 'cmv_gasto',
+    label: 'CMV — Custo das mercadorias vendidas',
+    description: 'Debitada automaticamente na saída de stock de vendas e POS ao custo médio ponderado.',
+    expectedClass: 'gasto',
+    group: 'Stock e Custos (CMV)',
+  },
+  {
+    key: 'mercadorias_stock',
+    label: 'Mercadorias / Existências em armazém',
+    description: 'Creditada na baixa automática de CMV e debitada em devoluções/ajustes.',
+    expectedClass: 'ativo',
+    group: 'Stock e Custos (CMV)',
+  },
+  {
+    key: 'iva_apuramento',
+    label: 'IVA apuramento (a pagar / recuperar)',
+    description: 'Conta de encontro para zerar IVA liquidado e IVA dedutível no fecho mensal.',
+    expectedClass: 'passivo',
+    group: 'Apuramentos e Encerramento',
+  },
+  {
+    key: 'apuramento_resultados',
+    label: 'Apuramento de resultados do exercício',
+    description: 'Conta transitória para saldar proveitos e custos no encerramento anual.',
+    expectedClass: 'capital_proprio',
+    group: 'Apuramentos e Encerramento',
+  },
+  {
+    key: 'resultados_transitados',
+    label: 'Resultados transitados / acumulados',
+    description: 'Recebe o resultado líquido transferido no encerramento anual do exercício.',
+    expectedClass: 'capital_proprio',
+    group: 'Apuramentos e Encerramento',
+  },
 ] as const;
 
 export type AccountingMappingKey = (typeof ACCOUNTING_MAPPING_DEFINITIONS)[number]['key'];

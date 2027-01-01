@@ -17,9 +17,11 @@ import contractsRouter from './server/routes/contracts.ts';
 import payrollRouter from './server/routes/payroll.ts';
 import commercialRouter from './server/routes/commercial.ts';
 import posRouter from './server/routes/pos.ts';
+import primaveraRouter from './server/routes/primavera.ts';
 import financeRouter from './server/routes/finance.ts';
 import taxAndReportsRouter from './server/routes/taxAndReports.ts';
 import hrLifecycleRouter from './server/routes/hrLifecycle.ts';
+import { zktecoAdminRouter, zktecoIclockRouter } from './server/routes/zkteco.ts';
 import type { AuthenticatedRequest } from './server/auth.ts';
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -156,9 +158,12 @@ export async function createApp({ includeFrontend = true }: { includeFrontend?: 
   app.use('/api', payrollRouter);
   app.use('/api', commercialRouter);
   app.use('/api', posRouter);
+  app.use('/api', primaveraRouter);
   app.use('/api', financeRouter);
+  app.use('/iclock', zktecoIclockRouter);
   app.use('/api', taxAndReportsRouter);
   app.use('/api', hrLifecycleRouter);
+  app.use('/api', zktecoAdminRouter);
 
   // Tratamento seguro de erros da API
   app.use('/api', (err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
