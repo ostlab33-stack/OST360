@@ -26,6 +26,16 @@ import {
   sanitizeCsvCell,
 } from '../../shared/mozambiqueTaxReportEngine.ts';
 import { buildAtMonthlyXml } from '../../shared/attendanceHelpers.ts';
+import {
+  buildSingleObligationPdf,
+  buildSingleObligationWorkbook,
+  buildTaxSummaryPdf,
+  buildTaxSummaryWorkbook,
+  type TaxExportAtDocument,
+  type TaxExportCompany,
+  type TaxExportItem,
+  type TaxExportObligation,
+} from '../taxExportBuilders.ts';
 import { formatMzn } from '../../shared/mozambiqueTaxEngine.ts';
 import type { IspcActivityType, ModuleKey, TaxRegime } from '../../shared/constants.ts';
 import {
@@ -1013,6 +1023,361 @@ router.get('/taxes/obligations/:id/export-csv', requireTenant, requirePermission
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="mapa-${data.obligation.tax_type}-${data.obligation.period_key}.csv"`);
   res.send(csv);
+});
+
+const ALLOWED_TAX_EXPORT_TYPES = new Set<string>(['IVA', 'ISPC', 'IRPS', 'IRPC', 'INSS', 'RETENCAO']);
+const ALLOWED_TAX_EXPORT_STATUSES = new Set<string>(['por_preparar', 'preparado', 'submetido', 'pago']);
+
+// Exportação avançada consolidada (Excel .xlsx / PDF .pdf) do resumo de impostos e obrigações AT
+router.get('/taxes/summary/export', requireTenant, requirePermission('impostos', 'can_export'), async (req: AuthenticatedRequest, res) => {
+  const rawFormat = String(req.query.format ?? 'pdf').trim().toLowerCase();
+  const format: 'xlsx' | 'pdf' = rawFormat === 'xlsx' ? 'xlsx' : 'pdf';
+  const year = typeof req.query.year === 'string' && /^\d{4}$/.test(req.query.year.trim())
+    ? req.query.year.trim()
+    : null;
+  const period = typeof req.query.period === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(req.query.period.trim())
+    ? req.query.period.trim()
+    : null;
+  const taxType = typeof req.query.taxType === 'string' && ALLOWED_TAX_EXPORT_TYPES.has(req.query.taxType.trim())
+    ? req.query.taxType.trim()
+    : null;
+  const status = typeof req.query.status === 'string' && ALLOWED_TAX_EXPORT_STATUSES.has(req.query.status.trim())
+    ? req.query.status.trim()
+    : null;
+
+  const t = req.tenant!;
+
+  const whereClauses: string[] = [];
+  const params: unknown[] = [];
+  if (period) {
+    params.push(`${period}%`);
+    whereClauses.push(`o.period_key LIKE $${params.length}`);
+  } else if (year) {
+    params.push(`${year}%`);
+    whereClauses.push(`o.period_key LIKE $${params.length}`);
+  }
+  if (taxType) {
+    params.push(taxType);
+    whereClauses.push(`o.tax_type = $${params.length}`);
+  }
+  if (status) {
+    params.push(status);
+    whereClauses.push(`o.status = $${params.length}`);
+  }
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+
+  // Intervalo de datas para o resumo de facturação e-Declaração AT
+  let atStart = `${new Date().getFullYear()}-01-01`;
+  let atEnd = `${new Date().getFullYear()}-12-31`;
+  if (period) {
+    const [yy, mm] = period.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    atStart = `${period}-01`;
+    atEnd = `${period}-${String(lastDay).padStart(2, '0')}`;
+  } else if (year) {
+    atStart = `${year}-01-01`;
+    atEnd = `${year}-12-31`;
+  }
+
+  const filterParts: string[] = [];
+  if (period) filterParts.push(`Período: ${period}`);
+  else if (year) filterParts.push(`Ano: ${year}`);
+  else filterParts.push('Todos os períodos');
+  if (taxType) filterParts.push(`Imposto: ${taxType}`);
+  if (status) filterParts.push(`Estado: ${status}`);
+  const filterLabel = filterParts.join(' · ');
+
+  try {
+    const exportPayload = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+      const [compRes, oblRes, atRes] = await Promise.all([
+        client.query<TaxExportCompany>(
+          `SELECT name, legal_name, nuit, tax_regime, address, city, province
+           FROM companies WHERE id = $1`,
+          [t.companyId]
+        ),
+        client.query(
+          `SELECT o.id, o.tax_type, o.frequency, o.period_key, o.status,
+                  o.tax_base_amount, o.computed_amount, o.credit_amount, o.payable_amount,
+                  o.due_date::text AS due_date, o.verification_status,
+                  o.external_reference, o.submitted_date::text AS submitted_date,
+                  o.paid_date::text AS paid_date, o.notes,
+                  (SELECT count(*)::int FROM tax_obligation_items i WHERE i.obligation_id = o.id) AS items_count
+           FROM tax_obligations o
+           ${whereSql}
+           ORDER BY o.period_key DESC, o.tax_type ASC`,
+          params
+        ),
+        client.query(
+          `SELECT COALESCE(s.doc_number, s.doc_type) AS doc_number,
+                  s.doc_type,
+                  s.issue_date::text AS issue_date,
+                  s.status,
+                  s.currency,
+                  c.name AS customer_name,
+                  c.nuit AS customer_nuit,
+                  s.subtotal,
+                  s.tax_total,
+                  s.grand_total
+           FROM sales_documents s
+           JOIN customers c ON c.id = s.customer_id
+           WHERE s.status IN ('issued', 'void_by_credit')
+             AND s.doc_type IN ('factura', 'factura_recibo', 'talao_venda', 'nota_credito', 'nota_debito')
+             AND s.issue_date BETWEEN $1 AND $2
+           ORDER BY s.issue_date ASC, s.doc_number ASC`,
+          [atStart, atEnd]
+        ),
+      ]);
+
+      const company = compRes.rows[0];
+      if (!company) throw new Error('Empresa não encontrada.');
+
+      const obligations: TaxExportObligation[] = oblRes.rows.map((r) => ({
+        id: String(r.id),
+        tax_type: r.tax_type,
+        frequency: r.frequency,
+        period_key: String(r.period_key),
+        status: r.status,
+        tax_base_amount: Number(r.tax_base_amount ?? 0),
+        computed_amount: Number(r.computed_amount ?? 0),
+        credit_amount: Number(r.credit_amount ?? 0),
+        payable_amount: Number(r.payable_amount ?? 0),
+        due_date: r.due_date ? String(r.due_date) : null,
+        verification_status: r.verification_status,
+        external_reference: r.external_reference ? String(r.external_reference) : null,
+        submitted_date: r.submitted_date ? String(r.submitted_date) : null,
+        paid_date: r.paid_date ? String(r.paid_date) : null,
+        notes: r.notes ? String(r.notes) : null,
+        items_count: Number(r.items_count ?? 0),
+      }));
+
+      let items: TaxExportItem[] = [];
+      if (obligations.length > 0) {
+        const oblIds = obligations.map((o) => o.id);
+        const itemsRes = await client.query(
+          `SELECT i.obligation_id, o.tax_type, o.period_key,
+                  i.source_type, i.source_ref, i.source_date::text AS source_date,
+                  i.description, i.base_amount, i.tax_amount
+           FROM tax_obligation_items i
+           JOIN tax_obligations o ON o.id = i.obligation_id
+           WHERE i.obligation_id = ANY($1::uuid[])
+           ORDER BY o.period_key DESC, o.tax_type ASC, i.source_date ASC NULLS LAST, i.source_ref ASC`,
+          [oblIds]
+        );
+        items = itemsRes.rows.map((it) => ({
+          obligation_id: String(it.obligation_id),
+          tax_type: String(it.tax_type),
+          period_key: String(it.period_key),
+          source_type: String(it.source_type),
+          source_ref: String(it.source_ref),
+          source_date: it.source_date ? String(it.source_date) : null,
+          description: String(it.description ?? ''),
+          base_amount: Number(it.base_amount ?? 0),
+          tax_amount: Number(it.tax_amount ?? 0),
+        }));
+      }
+
+      const atDocuments: TaxExportAtDocument[] = atRes.rows.map((d) => ({
+        doc_number: String(d.doc_number),
+        doc_type: String(d.doc_type),
+        issue_date: String(d.issue_date),
+        status: String(d.status),
+        currency: String(d.currency || 'MZN'),
+        customer_name: String(d.customer_name),
+        customer_nuit: d.customer_nuit ? String(d.customer_nuit) : null,
+        subtotal: Number(d.subtotal ?? 0),
+        tax_total: Number(d.tax_total ?? 0),
+        grand_total: Number(d.grand_total ?? 0),
+      }));
+
+      await writeAuditLog(client, {
+        companyId: t.companyId,
+        actorMembershipId: t.membershipId,
+        actorEmail: t.email,
+        action: `tax_summary.export_${format}`,
+        entityType: 'tax_obligations',
+        entityId: null,
+        after: { format, year, period, taxType, status, obligationsCount: obligations.length, atDocsCount: atDocuments.length },
+        ipPrefix: req.ipPrefix,
+        requestId: req.requestId,
+      });
+
+      return {
+        company,
+        filterLabel,
+        generatedAtIso: new Date().toISOString(),
+        obligations,
+        items,
+        atDocuments,
+      };
+    });
+
+    const slug = period ?? year ?? 'todos';
+    if (format === 'xlsx') {
+      const buffer = await buildTaxSummaryWorkbook(exportPayload);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="resumo-fiscal-at-${exportPayload.company.nuit}-${slug}.xlsx"`);
+      return res.send(buffer);
+    }
+
+    const pdfBuffer = buildTaxSummaryPdf(exportPayload);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="resumo-fiscal-at-${exportPayload.company.nuit}-${slug}.pdf"`);
+    return res.send(pdfBuffer);
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao exportar resumo fiscal.' });
+  }
+});
+
+// Exportação avançada (Excel .xlsx) de uma obrigação fiscal individual
+router.get('/taxes/obligations/:id/export-xlsx', requireTenant, requirePermission('impostos', 'can_export'), async (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id);
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const t = req.tenant!;
+
+  const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    const [compRes, oRes, iRes] = await Promise.all([
+      client.query<TaxExportCompany>(`SELECT name, legal_name, nuit, tax_regime, address, city, province FROM companies WHERE id = $1`, [t.companyId]),
+      client.query(
+        `SELECT id, tax_type, frequency, period_key, status, tax_base_amount, computed_amount, credit_amount,
+                payable_amount, due_date::text AS due_date, verification_status, external_reference,
+                submitted_date::text AS submitted_date, paid_date::text AS paid_date, notes, explanation_json
+         FROM tax_obligations WHERE id = $1`,
+        [id]
+      ),
+      client.query(
+        `SELECT obligation_id, source_type, source_ref, source_date::text AS source_date, description, base_amount, tax_amount
+         FROM tax_obligation_items WHERE obligation_id = $1 ORDER BY source_date ASC NULLS LAST, source_ref ASC`,
+        [id]
+      ),
+    ]);
+    if (!oRes.rowCount || !compRes.rowCount) return null;
+    await writeAuditLog(client, {
+      companyId: t.companyId,
+      actorMembershipId: t.membershipId,
+      actorEmail: t.email,
+      action: 'tax_obligation.export_xlsx',
+      entityType: 'tax_obligation',
+      entityId: id,
+      after: { tax_type: oRes.rows[0].tax_type, period_key: oRes.rows[0].period_key, items_count: iRes.rows.length },
+      ipPrefix: req.ipPrefix,
+      requestId: req.requestId,
+    });
+    return { company: compRes.rows[0], obligation: oRes.rows[0], items: iRes.rows };
+  });
+
+  if (!data) return res.status(404).json({ error: 'Obrigação fiscal não encontrada.' });
+  const o = data.obligation;
+  const obl: TaxExportObligation = {
+    id: String(o.id),
+    tax_type: o.tax_type,
+    frequency: o.frequency,
+    period_key: String(o.period_key),
+    status: o.status,
+    tax_base_amount: Number(o.tax_base_amount ?? 0),
+    computed_amount: Number(o.computed_amount ?? 0),
+    credit_amount: Number(o.credit_amount ?? 0),
+    payable_amount: Number(o.payable_amount ?? 0),
+    due_date: o.due_date ? String(o.due_date) : null,
+    verification_status: o.verification_status,
+    external_reference: o.external_reference ? String(o.external_reference) : null,
+    submitted_date: o.submitted_date ? String(o.submitted_date) : null,
+    paid_date: o.paid_date ? String(o.paid_date) : null,
+    notes: o.notes ? String(o.notes) : null,
+    items_count: data.items.length,
+    explanation_json: o.explanation_json ?? null,
+  };
+  const items: TaxExportItem[] = data.items.map((it) => ({
+    obligation_id: String(it.obligation_id),
+    tax_type: obl.tax_type,
+    period_key: obl.period_key,
+    source_type: String(it.source_type),
+    source_ref: String(it.source_ref),
+    source_date: it.source_date ? String(it.source_date) : null,
+    description: String(it.description ?? ''),
+    base_amount: Number(it.base_amount ?? 0),
+    tax_amount: Number(it.tax_amount ?? 0),
+  }));
+
+  const buffer = await buildSingleObligationWorkbook(data.company, obl, items, new Date().toISOString());
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="dossier-${obl.tax_type}-${obl.period_key}.xlsx"`);
+  return res.send(buffer);
+});
+
+// Exportação avançada (PDF .pdf) de uma obrigação fiscal individual
+router.get('/taxes/obligations/:id/export-pdf', requireTenant, requirePermission('impostos', 'can_export'), async (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id);
+  if (!isUuid(id)) return res.status(400).json({ error: 'Identificador inválido.' });
+  const t = req.tenant!;
+
+  const data = await withTenantTransaction({ companyId: t.companyId, membershipId: t.membershipId }, async (client) => {
+    const [compRes, oRes, iRes] = await Promise.all([
+      client.query<TaxExportCompany>(`SELECT name, legal_name, nuit, tax_regime, address, city, province FROM companies WHERE id = $1`, [t.companyId]),
+      client.query(
+        `SELECT id, tax_type, frequency, period_key, status, tax_base_amount, computed_amount, credit_amount,
+                payable_amount, due_date::text AS due_date, verification_status, external_reference,
+                submitted_date::text AS submitted_date, paid_date::text AS paid_date, notes, explanation_json
+         FROM tax_obligations WHERE id = $1`,
+        [id]
+      ),
+      client.query(
+        `SELECT obligation_id, source_type, source_ref, source_date::text AS source_date, description, base_amount, tax_amount
+         FROM tax_obligation_items WHERE obligation_id = $1 ORDER BY source_date ASC NULLS LAST, source_ref ASC`,
+        [id]
+      ),
+    ]);
+    if (!oRes.rowCount || !compRes.rowCount) return null;
+    await writeAuditLog(client, {
+      companyId: t.companyId,
+      actorMembershipId: t.membershipId,
+      actorEmail: t.email,
+      action: 'tax_obligation.export_pdf',
+      entityType: 'tax_obligation',
+      entityId: id,
+      after: { tax_type: oRes.rows[0].tax_type, period_key: oRes.rows[0].period_key, items_count: iRes.rows.length },
+      ipPrefix: req.ipPrefix,
+      requestId: req.requestId,
+    });
+    return { company: compRes.rows[0], obligation: oRes.rows[0], items: iRes.rows };
+  });
+
+  if (!data) return res.status(404).json({ error: 'Obrigação fiscal não encontrada.' });
+  const o = data.obligation;
+  const obl: TaxExportObligation = {
+    id: String(o.id),
+    tax_type: o.tax_type,
+    frequency: o.frequency,
+    period_key: String(o.period_key),
+    status: o.status,
+    tax_base_amount: Number(o.tax_base_amount ?? 0),
+    computed_amount: Number(o.computed_amount ?? 0),
+    credit_amount: Number(o.credit_amount ?? 0),
+    payable_amount: Number(o.payable_amount ?? 0),
+    due_date: o.due_date ? String(o.due_date) : null,
+    verification_status: o.verification_status,
+    external_reference: o.external_reference ? String(o.external_reference) : null,
+    submitted_date: o.submitted_date ? String(o.submitted_date) : null,
+    paid_date: o.paid_date ? String(o.paid_date) : null,
+    notes: o.notes ? String(o.notes) : null,
+    items_count: data.items.length,
+    explanation_json: o.explanation_json ?? null,
+  };
+  const items: TaxExportItem[] = data.items.map((it) => ({
+    obligation_id: String(it.obligation_id),
+    tax_type: obl.tax_type,
+    period_key: obl.period_key,
+    source_type: String(it.source_type),
+    source_ref: String(it.source_ref),
+    source_date: it.source_date ? String(it.source_date) : null,
+    description: String(it.description ?? ''),
+    base_amount: Number(it.base_amount ?? 0),
+    tax_amount: Number(it.tax_amount ?? 0),
+  }));
+
+  const pdfBuffer = buildSingleObligationPdf(data.company, obl, items, new Date().toISOString());
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="dossier-${obl.tax_type}-${obl.period_key}.pdf"`);
+  return res.send(pdfBuffer);
 });
 
 // =========================================================================

@@ -3,6 +3,8 @@ import {
   Calculator,
   CheckCircle2,
   Download,
+  FileSpreadsheet,
+  FileText,
   FileUp,
   ListChecks,
   Paperclip,
@@ -84,6 +86,10 @@ export function TaxesView({
   const [prepNotes, setPrepNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [atExportMonth, setAtExportMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [summaryYear, setSummaryYear] = useState(String(new Date().getFullYear()));
+  const [summaryTaxType, setSummaryTaxType] = useState('');
+  const [summaryStatus, setSummaryStatus] = useState('');
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [traceItems, setTraceItems] = useState<TraceItem[]>([]);
@@ -272,6 +278,118 @@ export function TaxesView({
         </div>
       )}
 
+      {canExport && overview && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">Exportação avançada do resumo de impostos e obrigações AT</p>
+              <p className="text-xs text-slate-600">
+                Excel multi-folha (Resumo Executivo, Obrigações, Rastreio e e-Declaração AT com fórmulas) ou relatório PDF A4 pronto para arquivo e revisão.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={exportingFormat !== null}
+                onClick={async () => {
+                  setExportingFormat('xlsx');
+                  setError(null);
+                  try {
+                    const qs = new URLSearchParams({ format: 'xlsx' });
+                    if (summaryYear) qs.set('year', summaryYear);
+                    if (summaryTaxType) qs.set('taxType', summaryTaxType);
+                    if (summaryStatus) qs.set('status', summaryStatus);
+                    await downloadProtectedFile(
+                      `/api/taxes/summary/export?${qs.toString()}`,
+                      `resumo-fiscal-at-${summaryYear || 'todos'}.xlsx`
+                    );
+                    setSuccess('Resumo fiscal e obrigações AT exportado em Excel (.xlsx).');
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Erro ao exportar resumo em Excel.');
+                  } finally {
+                    setExportingFormat(null);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 disabled:opacity-50 min-h-[38px]"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                {exportingFormat === 'xlsx' ? 'A gerar Excel...' : 'Exportar Resumo Excel (.xlsx)'}
+              </button>
+              <button
+                type="button"
+                disabled={exportingFormat !== null}
+                onClick={async () => {
+                  setExportingFormat('pdf');
+                  setError(null);
+                  try {
+                    const qs = new URLSearchParams({ format: 'pdf' });
+                    if (summaryYear) qs.set('year', summaryYear);
+                    if (summaryTaxType) qs.set('taxType', summaryTaxType);
+                    if (summaryStatus) qs.set('status', summaryStatus);
+                    await downloadProtectedFile(
+                      `/api/taxes/summary/export?${qs.toString()}`,
+                      `resumo-fiscal-at-${summaryYear || 'todos'}.pdf`
+                    );
+                    setSuccess('Resumo fiscal e obrigações AT exportado em PDF (.pdf).');
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Erro ao exportar resumo em PDF.');
+                  } finally {
+                    setExportingFormat(null);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 min-h-[38px]"
+              >
+                <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                {exportingFormat === 'pdf' ? 'A gerar PDF...' : 'Exportar Resumo PDF (.pdf)'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+            <label className="text-xs font-medium text-slate-600">
+              Ano fiscal
+              <select
+                value={summaryYear}
+                onChange={(e) => setSummaryYear(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs min-h-[36px]"
+              >
+                <option value="">Todos os anos</option>
+                {[2027, 2026, 2025].map((y) => (
+                  <option key={y} value={String(y)}>{y}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs font-medium text-slate-600">
+              Imposto
+              <select
+                value={summaryTaxType}
+                onChange={(e) => setSummaryTaxType(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs min-h-[36px]"
+              >
+                <option value="">Todos os impostos</option>
+                {overview.applicableTaxTypes.map((k) => (
+                  <option key={k} value={k}>{TAX_TYPE_LABELS[k]}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs font-medium text-slate-600">
+              Estado
+              <select
+                value={summaryStatus}
+                onChange={(e) => setSummaryStatus(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs min-h-[36px]"
+              >
+                <option value="">Todos os estados</option>
+                <option value="por_preparar">Por preparar</option>
+                <option value="preparado">Preparado</option>
+                <option value="submetido">Submetido</option>
+                <option value="pago">Pago</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
+
       {error && <StateBanner tone="error" message={error} onDismiss={() => setError(null)} />}
       {success && <StateBanner tone="success" message={success} onDismiss={() => setSuccess(null)} />}
 
@@ -443,19 +561,51 @@ export function TaxesView({
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {canExport && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void downloadProtectedFile(
-                          `/api/taxes/obligations/${selected.id}/export-csv`,
-                          `mapa-${selected.tax_type}-${selected.period_key}.csv`
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 min-h-[38px]"
-                    >
-                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                      Exportar CSV
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadProtectedFile(
+                            `/api/taxes/obligations/${selected.id}/export-pdf`,
+                            `dossier-${selected.tax_type}-${selected.period_key}.pdf`
+                          )
+                            .then(() => setSuccess(`Dossier PDF de ${selected.tax_type} (${selected.period_key}) descarregado.`))
+                            .catch((err) => setError(err instanceof Error ? err.message : 'Erro ao exportar dossier PDF.'))
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 min-h-[38px]"
+                      >
+                        <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                        PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadProtectedFile(
+                            `/api/taxes/obligations/${selected.id}/export-xlsx`,
+                            `dossier-${selected.tax_type}-${selected.period_key}.xlsx`
+                          )
+                            .then(() => setSuccess(`Dossier Excel de ${selected.tax_type} (${selected.period_key}) descarregado.`))
+                            .catch((err) => setError(err instanceof Error ? err.message : 'Erro ao exportar dossier Excel.'))
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 min-h-[38px]"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                        Excel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadProtectedFile(
+                            `/api/taxes/obligations/${selected.id}/export-csv`,
+                            `mapa-${selected.tax_type}-${selected.period_key}.csv`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 min-h-[38px]"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        CSV
+                      </button>
+                    </>
                   )}
                   <button
                     type="button"
